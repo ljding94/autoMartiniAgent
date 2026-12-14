@@ -4,8 +4,9 @@ Audits a mapping against Martini's hard rules and returns structured violations.
 Two severities:
 
   - **error** — a mapping that cannot be a valid Martini model: a bead with > 4
-    heavy atoms (bigger than a regular bead), an empty bead, or a charged bead
-    that is not a Q-type. These are the loop's *hard constraints* (pass
+    heavy atoms (bigger than a regular bead), a bead with 1 heavy atom (smaller
+    than a tiny bead, Martini 3's smallest at 2:1), an empty bead, or a charged
+    bead that is not a Q-type. These are the loop's *hard constraints* (pass
     ``hard_violations`` as ``run_loop``'s ``rule_check``).
   - **warn** — fixable by re-labelling, not by moving atoms: a bead whose heavy
     count does not match its size-class prefix (T=2 / S=3 / regular=4), a Q-type
@@ -31,6 +32,7 @@ from dataclasses import dataclass
 from agent import repair as _repair
 
 _EXPECTED_HEAVY = {"T": 2, "S": 3, "R": 4}
+MIN_HEAVY_PER_BEAD = 2   # Martini 3's smallest (tiny) bead maps 2 heavy atoms
 
 # Functional groups that must NOT be split across beads, by AA atom NAME (checked
 # per monomer). For PSBMA the unambiguous cases are the two charged groups — the
@@ -59,7 +61,7 @@ def expected_heavy(bead_type: str) -> int:
 
 @dataclass(frozen=True)
 class Violation:
-    kind: str          # sizing | oversize | empty | charge_type | bead_count | composite_type
+    kind: str          # sizing | oversize | undersize | empty | charge_type | bead_count | composite_type
     severity: str      # "error" | "warn"
     message: str
     bead_id: int | None = None
@@ -113,11 +115,19 @@ def check_rules(
         elif n > 4:
             v.append(Violation("oversize", "error",
                                f"bead {bid} ({btype}) has {n} heavy atoms (> 4, larger than a regular bead)", bid))
+        elif n < MIN_HEAVY_PER_BEAD:
+            # Without this floor the Gaussianity objective rewards over-splitting:
+            # shorter, stiffer bonds between 1-atom beads look more Gaussian. In the
+            # 2026-12-14 model comparison, OpenAI and Gemini policies drove PSBMA from
+            # 0.0370 to 0.0210 by splitting off single-carbon beads (RESULTS.md R5).
+            v.append(Violation("undersize", "error",
+                               f"bead {bid} ({btype}) has {n} heavy atom (< {MIN_HEAVY_PER_BEAD}, "
+                               f"smaller than a Martini tiny bead)", bid))
 
         if "/" in btype:
             v.append(Violation("composite_type", "warn",
                                f"bead {bid} has a non-standard merged type {btype!r}; relabel to a Martini type", bid))
-        elif 1 <= n <= 4:
+        elif MIN_HEAVY_PER_BEAD <= n <= 4:
             exp = expected_heavy(btype)
             if n != exp:
                 v.append(Violation("sizing", "warn",
@@ -161,7 +171,7 @@ def relabel_to_fit(state: _repair.MappingState) -> _repair.MappingState:
     new = _repair._clone(state)
     for b in new.beads:
         n = b["heavy_atom_count"]
-        if n < 1 or n > 4:
+        if n < MIN_HEAVY_PER_BEAD or n > 4:
             continue                       # can't be a valid size; leave for an error
         btype = b["bead_type"]
         base = btype.split("/")[0]         # collapse composite types onto their first class

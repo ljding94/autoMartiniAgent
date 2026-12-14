@@ -164,8 +164,8 @@ def apply_ops(
 
 def default_rule_check(state: _repair.MappingState) -> list[str]:
     """The loop's hard constraint = the error-severity subset of the full Martini
-    rule checker (``agent.rules``): a bead over 4 heavy atoms, an empty bead, or a
-    charged non-Q-type bead. Relabel-fixable *sizing* warnings (heavy count vs
+    rule checker (``agent.rules``): a bead over 4 or under 2 heavy atoms, an empty
+    bead, or a charged non-Q-type bead. Relabel-fixable *sizing* warnings (heavy count vs
     size-class prefix) are intentionally NOT hard constraints — they must not block
     a size-changing repair like PSBMA's W2 (which leaves a 3-heavy T-bead that a
     relabel, not an atom move, fixes)."""
@@ -363,7 +363,8 @@ neighbour IN, so the bead stays <= 4 heavy but its centroid shifts onto the char
 Consider every bonded boundary, including the aliphatic linker/tail beads, not just \
 the polar groups.
 
-Hard constraints (Martini): no bead may exceed 4 heavy atoms; do not split a \
+Hard constraints (Martini): every bead holds 2 to 4 heavy atoms (a 1-heavy-atom \
+bead is not a Martini bead, even if it scores well); do not split a \
 chemical functional group (ester, sulfonate, ammonium) across beads. Rule-breaking \
 edits are rejected and returned to you — fix and retry.
 

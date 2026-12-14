@@ -144,6 +144,10 @@ itp, before/after PDFs and a provenance log land in `derived/PSBMA20/repair/`.
 (The *unconstrained* optimum reaches −19 % but needs a 5-heavy bead — the
 Gaussianity-vs-Martini-sizing tension a rule checker will arbitrate.)
 
+The rule checker (`agent/rules.py`) keeps every bead at **2 to 4 heavy atoms**.
+The floor matters as much as the cap: the objective also rewards splitting into
+one-atom beads, which some LLMs did until the rule was stated (RESULTS.md, R5).
+
 ### Choosing the LLM (any OpenAI-compatible endpoint)
 
 The LLM policy speaks the OpenAI chat/tool-calling protocol, so `agent.loop`,
@@ -184,10 +188,11 @@ each edit's `thought` field.
 `agent.validate recover` and `agent.ablation`) adds one line to every observation
 listing a monomer's heavy-atom bonds, inferred from median distances over the AA
 trajectory. Without it the model must work out the molecule's connectivity from
-atom names. On PSBMA, a local model with thinking off found the repair in 0 of 3
-restarts without the bonds and 3 of 5 with them (see RESULTS.md, R5). Also give it
-room: `--plateau-k 8 --restarts 5`. The option is off by default so the paper's
-Claude results reproduce unchanged.
+atom names. On PSBMA, the bonds took two local models from 1/5 to 3/5 (Ergo) and
+from 0/5 to 2/5 (gpt-oss-120b) restarts that found the repair, while commercial
+models found it either way (see RESULTS.md, R5). Also give local models room:
+`--plateau-k 8 --restarts 5`. The option is off by default so the paper's Claude
+results reproduce unchanged.
 
 Every loop trajectory records the policy it ran with (`policy` in
 `trajectory.json`: model, endpoint, tool_choice, extra_body — never the key), so

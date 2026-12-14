@@ -74,3 +74,27 @@ def test_charge_on_non_q_bead_is_an_error(state):
     bad.bead(2)["charge"] = 1                           # TN5a is not a Q-type
     errs = [v for v in rules.check_rules(bad) if v.kind == "charge_type" and v.severity == "error"]
     assert errs
+
+
+def test_one_heavy_atom_bead_is_a_hard_error(state, ref):
+    # splitting C10 off the role-5 linker (C9,C10,C11) leaves a 1-heavy bead: the
+    # over-splitting OpenAI/Gemini policies used to lower the objective (RESULTS R5)
+    under = loop.apply_ops(state, [{"op": "split", "role": 5, "group_a_atom_names": ["C10"]}],
+                           ref_positions=ref)
+    errs = rules.hard_violations(under)
+    assert any("1 heavy atom" in e and "tiny bead" in e for e in errs)
+    assert any(v.kind == "undersize" for v in rules.check_rules(under))
+    assert loop.default_rule_check(under)                  # the loop rejects it
+
+
+def test_two_heavy_atom_beads_are_allowed(state, ref):
+    # splitting the 4-heavy ammonium bead (C6,N,C7,C8) into 2 + 2 is not undersize
+    two = loop.apply_ops(state, [{"op": "split", "role": 4, "group_a_atom_names": ["C6", "N"]}],
+                         ref_positions=ref)
+    assert not [v for v in rules.check_rules(two) if v.kind == "undersize"]
+
+
+def test_relabel_to_fit_skips_one_heavy_beads(state, ref):
+    under = loop.apply_ops(state, [{"op": "split", "role": 5, "group_a_atom_names": ["C10"]}],
+                           ref_positions=ref)
+    rules.relabel_to_fit(under)                            # used to KeyError on n == 1
