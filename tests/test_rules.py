@@ -69,6 +69,27 @@ def test_fg_integrity_flags_split_sulfonate(state, ref):
     assert rules.hard_violations(split, rules.FUNCTIONAL_GROUPS_PSBMA)
 
 
+def test_loop_rejects_functional_group_splits(state, ref):
+    # the loop's default check enforces FG integrity for PSBMA (Gemma 4 split the
+    # sulfonate to an invalid 0.0217 when it was prompt-only, RESULTS R5); the
+    # structural check (ablation arms without the FG rule) still allows it
+    assert rules.functional_groups_for(state) is rules.FUNCTIONAL_GROUPS_PSBMA
+    assert loop.default_rule_check(state) == []
+    sulfonate = loop.apply_ops(state, [{"op": "reassign", "atom_names": ["O3"],
+                                        "from_role": 6, "to_role": 5}], ref_positions=ref)
+    ammonium = loop.apply_ops(state, [{"op": "reassign", "atom_names": ["C7"],
+                                       "from_role": 4, "to_role": 5}], ref_positions=ref)
+    assert any("sulfonate" in e for e in loop.default_rule_check(sulfonate))
+    assert any("ammonium" in e for e in loop.default_rule_check(ammonium))
+    assert loop.structural_rule_check(sulfonate) == []
+
+
+def test_functional_groups_only_for_molecules_with_a_table(state):
+    other = repair._clone(state)
+    other.mapping["molecule"] = "PEO20"
+    assert rules.functional_groups_for(other) is None
+
+
 def test_charge_on_non_q_bead_is_an_error(state):
     bad = repair._clone(state)
     bad.bead(2)["charge"] = 1                           # TN5a is not a Q-type

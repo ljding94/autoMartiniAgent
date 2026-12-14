@@ -165,10 +165,23 @@ def apply_ops(
 def default_rule_check(state: _repair.MappingState) -> list[str]:
     """The loop's hard constraint = the error-severity subset of the full Martini
     rule checker (``agent.rules``): a bead over 4 or under 2 heavy atoms, an empty
-    bead, or a charged non-Q-type bead. Relabel-fixable *sizing* warnings (heavy count vs
-    size-class prefix) are intentionally NOT hard constraints — they must not block
-    a size-changing repair like PSBMA's W2 (which leaves a 3-heavy T-bead that a
-    relabel, not an atom move, fixes)."""
+    bead, a charged non-Q-type bead, or a split functional group (for molecules with
+    a functional-group table — PSBMA's sulfonate and ammonium). Relabel-fixable
+    *sizing* warnings (heavy count vs size-class prefix) are intentionally NOT hard
+    constraints — they must not block a size-changing repair like PSBMA's W2 (which
+    leaves a 3-heavy T-bead that a relabel, not an atom move, fixes).
+
+    Functional-group integrity became a hard constraint on 2026-12-14: until then the
+    prompt only asked the LLM not to split groups, and Gemma 4 31B split PSBMA's
+    sulfonate to reach an invalid 0.0217 (RESULTS.md, R5)."""
+    from agent.rules import functional_groups_for, hard_violations
+    return hard_violations(state, functional_groups_for(state))
+
+
+def structural_rule_check(state: _repair.MappingState) -> list[str]:
+    """``default_rule_check`` without functional-group integrity: bead size and
+    charge only. For the ablation arms that test whether a search stays chemically
+    valid *without* being told the functional-group rule (RESULTS.md, R4)."""
     from agent.rules import hard_violations
     return hard_violations(state)
 

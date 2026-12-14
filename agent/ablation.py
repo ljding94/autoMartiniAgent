@@ -177,11 +177,11 @@ def run_ablation(
             on_result(r)
 
     def fg_rule_check(st):
-        return _loop.default_rule_check(st) + [v.message for v in _rules.fg_violations(st, functional_groups)]
+        return _loop.structural_rule_check(st) + [v.message for v in _rules.fg_violations(st, functional_groups)]
 
     # 1. greedy, objective-only — may split a functional group to lower the objective
     r, s = greedy_search(state, evaluate_fn, ref_positions=ref_positions,
-                         rule_check=_loop.default_rule_check, max_steps=greedy_max_steps, target=target)
+                         rule_check=_loop.structural_rule_check, max_steps=greedy_max_steps, target=target)
     _emit(SearchResult("greedy (objective-only)", r.best_objective, r.n_evaluations,
                        r.found_target, fg_ok(s)))
 
@@ -191,11 +191,12 @@ def run_ablation(
     _emit(SearchResult("greedy (chem-constrained)", r2.best_objective, r2.n_evaluations,
                        r2.found_target, fg_ok(s2)))
 
-    # 3. the LLM agent — given no FG rule; does chemical reasoning keep it valid?
+    # 3. the LLM agent — FG integrity not enforced (only the prompt mentions it);
+    #    does chemical reasoning keep it valid?
     best, result = _loop.run_loop_restarts(
         state, make_llm_policy, evaluate_fn, restarts=llm_restarts,
         ref_positions=ref_positions, max_iters=llm_max_iters, plateau_k=llm_plateau_k,
-        atom_bonds=atom_bonds)
+        atom_bonds=atom_bonds, rule_check=_loop.structural_rule_check)
     _emit(SearchResult("agent (LLM, no FG rule)", float(result.best_objective),
                        max(1, result.n_iterations), result.best_objective <= target, fg_ok(best)))
 
@@ -271,7 +272,7 @@ def main(argv: list[str] | None = None) -> None:
     def make_policy():
         return llm_policy_from_args(args)
 
-    fgs = rules.FUNCTIONAL_GROUPS_PSBMA if mol.upper().startswith("PSBMA") else None
+    fgs = rules.functional_groups_for(state)
     print(f"ablation for {mol}  (functional-group integrity: {'on' if fgs else 'off'})\n")
     atom_bonds = (_loop.infer_atom_bonds(state, args.aa_top, args.aa_traj)
                   if args.show_atom_bonds else None)

@@ -5,9 +5,10 @@ Two severities:
 
   - **error** — a mapping that cannot be a valid Martini model: a bead with > 4
     heavy atoms (bigger than a regular bead), a bead with 1 heavy atom (smaller
-    than a tiny bead, Martini 3's smallest at 2:1), an empty bead, or a charged
-    bead that is not a Q-type. These are the loop's *hard constraints* (pass
-    ``hard_violations`` as ``run_loop``'s ``rule_check``).
+    than a tiny bead, Martini 3's smallest at 2:1), an empty bead, a charged
+    bead that is not a Q-type, or a functional group split across beads (when the
+    molecule has a functional-group table, see ``functional_groups_for``). These
+    are the loop's *hard constraints* (``agent.loop.default_rule_check``).
   - **warn** — fixable by re-labelling, not by moving atoms: a bead whose heavy
     count does not match its size-class prefix (T=2 / S=3 / regular=4), a Q-type
     bead with no charge, an implausible total bead count, or a non-standard
@@ -18,10 +19,11 @@ Bead type → size class from the Martini 3 prefix: a leading ``T`` = Tiny (2 he
 ``S`` = Small (3), otherwise Regular (4). No regular Martini class starts with S or
 T, so the prefix is unambiguous.
 
-Not yet enforced: **functional-group integrity** (amide / ester / sulfonate /
-ammonium not split across beads) — that needs SMARTS on the AA structure (RDKit)
-and is left as a TODO; the sizing + charge + count checks below are structural and
-need only the mapping.
+Functional-group integrity is enforced from a per-molecule table of AA atom names
+(``FUNCTIONAL_GROUPS_PSBMA``; ``functional_groups_for`` picks it by the mapping's
+``molecule``). Molecules without a table get no functional-group check: generic
+detection (RDKit SMARTS on the AA structure) is still a TODO. The sizing, charge
+and count checks are structural and need only the mapping.
 """
 
 from __future__ import annotations
@@ -65,6 +67,17 @@ class Violation:
     severity: str      # "error" | "warn"
     message: str
     bead_id: int | None = None
+
+
+def functional_groups_for(state: _repair.MappingState) -> dict[str, set[str]] | None:
+    """The must-not-split functional groups for this mapping's molecule, or None.
+
+    Picked by the mapping's ``molecule`` name. Only PSBMA has a curated table so far;
+    any other molecule gets None (no functional-group check) until generic SMARTS
+    detection exists.
+    """
+    molecule = str(state.mapping.get("molecule", "")).upper()
+    return FUNCTIONAL_GROUPS_PSBMA if molecule.startswith("PSBMA") else None
 
 
 def fg_violations(

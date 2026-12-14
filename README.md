@@ -158,6 +158,10 @@ Gaussianity-vs-Martini-sizing tension that the rule checker now arbitrates.)
 The rule checker (`agent/rules.py`) keeps every bead at **2 to 4 heavy atoms**.
 The floor matters as much as the cap: the objective also rewards splitting into
 one-atom beads, which some LLMs did until the rule was stated (RESULTS.md, R5).
+The loop also rejects any edit that splits a functional group across beads (for
+PSBMA: the sulfonate and the ammonium core), which one local model did when the
+rule was only stated in the prompt. Other molecules have no functional-group table
+yet.
 
 Run the autonomous loop (the LLM proposes the edits; see the next section for
 choosing a model):
