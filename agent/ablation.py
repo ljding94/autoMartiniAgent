@@ -237,7 +237,7 @@ def plot_ablation(result: AblationResult, out_path: str | Path) -> Path:
 
 def main(argv: list[str] | None = None) -> None:
     from agent.evaluate import evaluate_state
-    from agent.loop import LLMPolicy
+    from agent.loop import add_llm_args, llm_policy_from_args
 
     p = argparse.ArgumentParser(description="Agentic-vs-deterministic ablation")
     p.add_argument("--mapping", required=True)
@@ -246,11 +246,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--aa-traj", required=True, nargs="+")
     p.add_argument("--cg-struct", default=None)
     p.add_argument("--frame-stride", type=int, default=25)
-    p.add_argument("--model", default="anthropic/claude-opus-4.8")
     p.add_argument("--restarts", type=int, default=3)
     p.add_argument("--target", type=float, default=0.0375)
     p.add_argument("--work-root", default=None)
     p.add_argument("--out-dir", default=None)
+    add_llm_args(p, model="anthropic/claude-opus-4.8", temperature=0.6)
     args = p.parse_args(argv)
 
     state = _repair.load_state(args.mapping, args.itp)
@@ -265,7 +265,7 @@ def main(argv: list[str] | None = None) -> None:
     from agent import rules
 
     def make_policy():
-        return LLMPolicy(model=args.model, temperature=0.6)
+        return llm_policy_from_args(args)
 
     fgs = rules.FUNCTIONAL_GROUPS_PSBMA if mol.upper().startswith("PSBMA") else None
     print(f"ablation for {mol}  (functional-group integrity: {'on' if fgs else 'off'})\n")

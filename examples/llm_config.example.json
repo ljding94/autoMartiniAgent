@@ -1,0 +1,11 @@
+{
+  "model": "your-model-id",
+  "base_url": "http://your-llm-host:8000/v1",
+  "api_key_env": "OPENAI_API_KEY",
+  "tool_choice": "required",
+  "temperature": 0.0,
+  "max_tokens": 3000,
+  "timeout": 900,
+  "max_retries": 2,
+  "extra_body": {"chat_template_kwargs": {"enable_thinking": false}}
+}

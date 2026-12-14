@@ -323,27 +323,24 @@ def _cmd_rank(args) -> None:
 
 
 def _add_llm_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--model", default="anthropic/claude-opus-4.8",
-                   help="OpenRouter/OpenAI-compatible model slug")
-    p.add_argument("--base-url", default=None)
-    p.add_argument("--api-key-env", default="OPENROUTER_API_KEY")
-    p.add_argument("--temperature", type=float, default=0.6)
+    from agent.loop import add_llm_args
+    add_llm_args(p, model="anthropic/claude-opus-4.8", temperature=0.6)
     p.add_argument("--restarts", type=int, default=2)
     p.add_argument("--max-iters", type=int, default=8)
     p.add_argument("--plateau-k", type=int, default=4)
 
 
 def _cmd_recover(args) -> None:
-    from agent.loop import LLMPolicy
+    from agent.loop import llm_policy_from_args, llm_settings
     state = _repair.load_state(args.mapping, args.itp)
     ref = _repair.load_ref_positions(args.cg_struct) if args.cg_struct else None
     evaluate_fn, mol = _evaluate_fn(args, state)
 
     def make_policy():
-        return LLMPolicy(model=args.model, base_url=args.base_url,
-                         api_key_env=args.api_key_env, temperature=args.temperature)
+        return llm_policy_from_args(args)
 
-    print(f"recover validation for {mol}  (model={args.model}, restarts={args.restarts})\n")
+    print(f"recover validation for {mol}  (model={llm_settings(args)['model']}, "
+          f"restarts={args.restarts})\n")
 
     def on_step(r: RecoverRow) -> None:
         print(f"  {r.label:<20} degraded {r.degraded:.4f} -> recovered {r.recovered:.4f}  "

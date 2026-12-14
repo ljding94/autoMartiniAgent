@@ -341,11 +341,28 @@ class LLMPolicy:
     """Agentic driver: an LLM proposes edits via tool-use over the observation.
 
     Speaks the **OpenAI-compatible** chat/tool protocol (via ``requests``), so it
-    works with OpenRouter (the default), a native OpenAI endpoint, or any compatible
-    gateway — no vendor SDK needed. Defaults to OpenRouter + ``OPENROUTER_API_KEY``
-    and ``anthropic/claude-sonnet-4.6``. The conversation is stateful: each fresh
-    observation is delivered as the ``tool`` result for the model's previous tool
-    call, so it sees the consequence (accepted Δ / rejection reason) of its last edit.
+    works with OpenRouter (the default), a native OpenAI endpoint, a local vLLM /
+    LiteLLM server, or any compatible gateway — no vendor SDK needed. The
+    conversation is stateful: each fresh observation is delivered as the ``tool``
+    result for the model's previous tool call, so it sees the consequence
+    (accepted Δ / rejection reason) of its last edit.
+
+    Endpoint knobs (all optional; see ``add_llm_args`` / ``--llm-config``):
+
+    - ``base_url``: defaults to ``$OPENAI_BASE_URL``, else OpenRouter.
+    - ``api_key_env``: env var holding the key (falls back to ``$OPENAI_API_KEY``).
+      Only OpenRouter requires a key; a self-hosted endpoint may run keyless, in
+      which case no ``Authorization`` header is sent.
+    - ``tool_choice``: ``"auto"`` (default) or ``"required"``. ``required`` forces
+      every reply to be a tool call — safe here because ``submit`` is itself a
+      tool, and it stops reasoning models from replying with prose instead.
+    - ``extra_body``: extra JSON merged into every request, for server-specific
+      options such as ``{"chat_template_kwargs": {"enable_thinking": false}}``.
+    - ``max_retries``: if a reply has no tool call (e.g. a reasoning model hit
+      ``max_tokens`` mid-thought), re-ask this many times with a reminder before
+      giving up. Giving up is logged as a ``submit`` with the reason.
+    - ``timeout``: seconds per HTTP request (a busy shared cluster can queue a
+      request for minutes).
     """
 
     DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
@@ -358,25 +375,69 @@ class LLMPolicy:
         api_key_env: str = "OPENROUTER_API_KEY",
         max_tokens: int = 1500,
         temperature: float = 0.0,
-        timeout: int = 180,
+        timeout: float = 600,
+        tool_choice: str = "auto",
+        extra_body: dict | None = None,
+        max_retries: int = 2,
     ):
         try:
             import requests
         except ImportError as e:
             raise ImportError("LLMPolicy needs `requests` (pip install requests)") from e
+        if tool_choice not in ("auto", "required"):
+            raise ValueError(f"tool_choice must be 'auto' or 'required', got {tool_choice!r}")
         self._requests = requests
         self._model = model
         self._base_url = (base_url or os.environ.get("OPENAI_BASE_URL")
                           or self.DEFAULT_BASE_URL).rstrip("/")
-        self._api_key = os.environ.get(api_key_env) or os.environ.get("OPENAI_API_KEY")
-        if not self._api_key:
-            raise RuntimeError(f"no API key found: set ${api_key_env}")
-        self._max_tokens = max_tokens
-        self._temperature = temperature
-        self._timeout = timeout
+        self._api_key = os.environ.get(api_key_env) or os.environ.get("OPENAI_API_KEY") or None
+        if not self._api_key and self._base_url == self.DEFAULT_BASE_URL:
+            raise RuntimeError(f"no API key found for OpenRouter: set ${api_key_env} "
+                               f"(or pass --base-url for a self-hosted endpoint)")
+        self._max_tokens = int(max_tokens)
+        self._temperature = float(temperature)
+        self._timeout = float(timeout)
+        self._tool_choice = tool_choice
+        self._extra_body = dict(extra_body or {})
+        self._max_retries = max(0, int(max_retries))
         self._tools = _openai_tools()
         self._messages: list[dict] = [{"role": "system", "content": _SYSTEM_PROMPT}]
         self._pending_tool_call_id: str | None = None
+
+    def describe(self) -> dict:
+        """Provenance for the trajectory log (never includes the API key)."""
+        return {"policy": "llm", "model": self._model, "base_url": self._base_url,
+                "temperature": self._temperature, "max_tokens": self._max_tokens,
+                "tool_choice": self._tool_choice, "extra_body": self._extra_body,
+                "max_retries": self._max_retries}
+
+    def _post(self) -> dict:
+        headers = {"Content-Type": "application/json",
+                   "X-Title": "autoMartiniAgent repair loop"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        body = dict(self._extra_body)
+        body.update({"model": self._model, "max_tokens": self._max_tokens,
+                     "temperature": self._temperature, "messages": self._messages,
+                     "tools": self._tools, "tool_choice": self._tool_choice})
+        resp = self._requests.post(self._base_url + "/chat/completions", headers=headers,
+                                   json=body, timeout=self._timeout)
+        resp.raise_for_status()
+        data = resp.json()
+        if not data.get("choices"):
+            raise RuntimeError(f"unexpected API response: {json.dumps(data)[:400]}")
+        return data["choices"][0]
+
+    @staticmethod
+    def _parse_arguments(raw) -> dict | None:
+        """Tool arguments arrive as a JSON string (spec) or, from some servers, a dict."""
+        if isinstance(raw, dict):
+            return raw
+        try:
+            parsed = json.loads(raw or "{}")
+        except (TypeError, json.JSONDecodeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
 
     def propose(self, observation: str) -> Action:
         if self._pending_tool_call_id is None:
@@ -384,42 +445,141 @@ class LLMPolicy:
         else:
             self._messages.append({"role": "tool", "tool_call_id": self._pending_tool_call_id,
                                    "content": observation})
-        resp = self._requests.post(
-            self._base_url + "/chat/completions",
-            headers={"Authorization": f"Bearer {self._api_key}",
-                     "Content-Type": "application/json",
-                     "X-Title": "autoMartiniAgent repair loop"},
-            json={"model": self._model, "max_tokens": self._max_tokens,
-                  "temperature": self._temperature, "messages": self._messages,
-                  "tools": self._tools, "tool_choice": "auto"},
-            timeout=self._timeout,
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if "choices" not in data:
-            raise RuntimeError(f"unexpected API response: {json.dumps(data)[:400]}")
-        msg = data["choices"][0]["message"]
-        tool_calls = msg.get("tool_calls") or []
-        if not tool_calls:  # model chose not to call a tool → treat as submit
+        self._pending_tool_call_id = None
+
+        finish = None
+        for attempt in range(self._max_retries + 1):
+            choice = self._post()
+            msg = choice.get("message") or {}
+            finish = choice.get("finish_reason")
+            tool_calls = msg.get("tool_calls") or []
+            if tool_calls:
+                break
+            # No tool call: prose reply, or a reasoning model cut off at max_tokens.
             self._messages.append({"role": "assistant", "content": msg.get("content") or ""})
-            self._pending_tool_call_id = None
-            return Action(thought=(msg.get("content") or "(no tool call)"), submit=True)
+            if attempt < self._max_retries:
+                cut = " (it was cut off at the token limit)" if finish == "length" else ""
+                self._messages.append({"role": "user", "content": (
+                    f"Your last reply did not call a tool{cut}. Keep your reasoning brief and "
+                    f"respond now by calling edit_mapping with one or more ops, or submit.")})
+        else:
+            return Action(thought=f"(no tool call after {self._max_retries + 1} attempt(s); "
+                                  f"last finish_reason={finish})", submit=True)
+
         tc = tool_calls[0]
+        fn = tc.get("function") or {}
+        raw_args = fn.get("arguments")
         # keep exactly one tool_call in history so we owe exactly one tool response
         self._messages.append({
             "role": "assistant", "content": msg.get("content"),
             "tool_calls": [{"id": tc["id"], "type": "function",
-                            "function": {"name": tc["function"]["name"],
-                                         "arguments": tc["function"]["arguments"]}}],
+                            "function": {"name": fn.get("name"),
+                                         "arguments": raw_args if isinstance(raw_args, str)
+                                         else json.dumps(raw_args or {})}}],
         })
         self._pending_tool_call_id = tc["id"]
-        try:
-            args = json.loads(tc["function"]["arguments"] or "{}")
-        except json.JSONDecodeError:
-            args = {}
-        if tc["function"]["name"] == "submit":
-            return Action(thought=args.get("thought", ""), submit=True)
+        args = self._parse_arguments(raw_args)
+        if fn.get("name") == "submit":
+            return Action(thought=(args or {}).get("thought", ""), submit=True)
+        if args is None:
+            return Action(thought="(unparseable edit_mapping arguments)", ops=[])
         return Action(thought=args.get("thought", ""), ops=args.get("ops", []) or [])
+
+
+# ---------- LLM endpoint configuration (shared by loop / validate / ablation CLIs) ----------
+
+LLM_CONFIG_ENV = "AUTOMARTINI_LLM_CONFIG"
+
+_LLM_KEYS = ("model", "base_url", "api_key_env", "temperature", "max_tokens", "timeout",
+             "tool_choice", "extra_body", "max_retries")
+
+_LLM_BUILTIN_DEFAULTS = {
+    "model": "anthropic/claude-sonnet-4.6", "base_url": None,
+    "api_key_env": "OPENROUTER_API_KEY", "temperature": 0.0, "max_tokens": 1500,
+    "timeout": 600, "tool_choice": "auto", "extra_body": {}, "max_retries": 2,
+}
+
+
+def load_llm_config(path: str | Path) -> dict:
+    """Read an LLM endpoint config (JSON object with keys from ``_LLM_KEYS``)."""
+    cfg = json.loads(Path(path).read_text())
+    if not isinstance(cfg, dict):
+        raise ValueError(f"{path}: LLM config must be a JSON object")
+    unknown = sorted(set(cfg) - set(_LLM_KEYS))
+    if unknown:
+        raise ValueError(f"{path}: unknown LLM config key(s) {unknown}; allowed: {list(_LLM_KEYS)}")
+    if not isinstance(cfg.get("extra_body", {}), dict):
+        raise ValueError(f"{path}: extra_body must be a JSON object")
+    return cfg
+
+
+def add_llm_args(p: argparse.ArgumentParser, *, model: str | None = None,
+                 temperature: float | None = None) -> None:
+    """Register the LLM endpoint flags. ``model`` / ``temperature`` set this command's
+    defaults. Precedence: built-in < command default < config file < CLI flag."""
+    g = p.add_argument_group("LLM endpoint (any OpenAI-compatible server)")
+    g.add_argument("--llm-config", default=None,
+                   help=f"JSON file with endpoint settings (keys: {', '.join(_LLM_KEYS)}); "
+                        f"default ${LLM_CONFIG_ENV} if set")
+    g.add_argument("--model", default=None, help="model id/slug")
+    g.add_argument("--base-url", default=None,
+                   help="OpenAI-compatible base URL (default $OPENAI_BASE_URL, else OpenRouter)")
+    g.add_argument("--api-key-env", default=None,
+                   help="env var holding the API key (default OPENROUTER_API_KEY; "
+                        "falls back to OPENAI_API_KEY; keyless OK for self-hosted endpoints)")
+    g.add_argument("--temperature", type=float, default=None,
+                   help="sampling temperature; raise (e.g. 0.6) with --restarts for diversity")
+    g.add_argument("--max-tokens", type=int, default=None)
+    g.add_argument("--timeout", type=float, default=None, help="seconds per LLM request")
+    g.add_argument("--tool-choice", choices=["auto", "required"], default=None,
+                   help="'required' forces a tool call every turn (recommended for "
+                        "reasoning models that otherwise answer in prose)")
+    g.add_argument("--extra-body", default=None,
+                   help="JSON object merged into every request body")
+    g.add_argument("--no-thinking", action="store_true",
+                   help="shortcut for extra_body chat_template_kwargs.enable_thinking=false "
+                        "(vLLM/SGLang reasoning models)")
+    g.add_argument("--llm-retries", type=int, default=None, dest="max_retries",
+                   help="re-asks when a reply has no tool call (default 2)")
+    cmd = {}
+    if model is not None:
+        cmd["model"] = model
+    if temperature is not None:
+        cmd["temperature"] = temperature
+    p.set_defaults(_llm_command_defaults=cmd)
+
+
+def llm_settings(args: argparse.Namespace) -> dict:
+    """Resolve ``LLMPolicy`` kwargs from defaults, config file and CLI flags."""
+    s = dict(_LLM_BUILTIN_DEFAULTS)
+    s["extra_body"] = {}
+    s.update(getattr(args, "_llm_command_defaults", {}) or {})
+    cfg_path = getattr(args, "llm_config", None) or os.environ.get(LLM_CONFIG_ENV)
+    if cfg_path:
+        s.update(load_llm_config(cfg_path))
+    for k in ("model", "base_url", "api_key_env", "temperature", "max_tokens", "timeout",
+              "tool_choice", "max_retries"):
+        v = getattr(args, k, None)
+        if v is not None:
+            s[k] = v
+    extra = dict(s.get("extra_body") or {})
+    if getattr(args, "extra_body", None):
+        cli_extra = json.loads(args.extra_body)
+        if not isinstance(cli_extra, dict):
+            raise ValueError("--extra-body must be a JSON object")
+        extra.update(cli_extra)
+    if getattr(args, "no_thinking", False):
+        ctk = dict(extra.get("chat_template_kwargs") or {})
+        ctk["enable_thinking"] = False
+        extra["chat_template_kwargs"] = ctk
+    s["extra_body"] = extra
+    return s
+
+
+def llm_policy_from_args(args: argparse.Namespace) -> LLMPolicy:
+    s = llm_settings(args)
+    model = s.pop("model")
+    return LLMPolicy(model, **s)
 
 
 # ---------- controller ----------
@@ -444,6 +604,7 @@ class LoopResult:
     n_iterations: int
     stop_reason: str        # "submit" | "plateau" | "budget"
     trajectory: list[TrajectoryStep] = field(default_factory=list)
+    policy: dict = field(default_factory=dict)  # provenance: which policy/model/endpoint
 
 
 def run_loop(
@@ -483,6 +644,12 @@ def run_loop(
             traj.append(TrajectoryStep(it, action.thought, [], False, False, None,
                                        best_obj, "submit"))
             break
+
+        if not action.ops:
+            last_result = "REJECTED (invalid edit): edit_mapping was called with no ops"
+            traj.append(TrajectoryStep(it, action.thought, [], False, False,
+                                       None, best_obj, last_result))
+            continue
 
         # apply (atomic) → rule-check → evaluate
         try:
@@ -524,6 +691,8 @@ def run_loop(
     result = LoopResult(
         initial_objective=initial_obj, best_objective=best_obj,
         n_iterations=len(traj), stop_reason=stop_reason, trajectory=traj,
+        policy=(policy.describe() if hasattr(policy, "describe")
+                else {"policy": type(policy).__name__}),
     )
     return best_state, result
 
@@ -574,22 +743,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--policy", choices=["llm", "scripted"], default="llm")
     p.add_argument("--scripted-ops", default=None,
                    help="JSON file: list of actions [{thought, ops:[...]}] for --policy scripted")
-    p.add_argument("--model", default="anthropic/claude-sonnet-4.6",
-                   help="OpenRouter/OpenAI-compatible model slug (default anthropic/claude-sonnet-4.6)")
-    p.add_argument("--base-url", default=None,
-                   help="OpenAI-compatible base URL (default OpenRouter, or $OPENAI_BASE_URL)")
-    p.add_argument("--api-key-env", default="OPENROUTER_API_KEY",
-                   help="env var holding the API key (default OPENROUTER_API_KEY)")
     p.add_argument("--frame-stride", type=int, default=25)
     p.add_argument("--max-iters", type=int, default=12)
     p.add_argument("--plateau-k", type=int, default=4)
     p.add_argument("--restarts", type=int, default=1,
                    help="run the loop N times (fresh policy each) and keep the best "
                         "— best-of-N to beat LLM sampling variance")
-    p.add_argument("--temperature", type=float, default=0.0,
-                   help="LLM sampling temperature; raise (e.g. 0.6) with --restarts for diversity")
     p.add_argument("--work-root", default=None)
     p.add_argument("--out", default=None, help="trajectory JSON output path")
+    # --temperature: raise (e.g. 0.6) with --restarts for best-of-N diversity
+    add_llm_args(p, model="anthropic/claude-sonnet-4.6", temperature=0.0)
     return p.parse_args(argv)
 
 
@@ -612,8 +775,7 @@ def main(argv: list[str] | None = None) -> None:
         if args.policy == "scripted":
             raw = json.loads(Path(args.scripted_ops).read_text())
             return ScriptedPolicy([Action(**a) for a in raw])
-        return LLMPolicy(model=args.model, base_url=args.base_url,
-                         api_key_env=args.api_key_env, temperature=args.temperature)
+        return llm_policy_from_args(args)
 
     def on_restart(k: int, r: LoopResult) -> None:
         print(f"  restart {k}/{args.restarts}: {r.initial_objective:.4f} -> "

@@ -174,3 +174,20 @@ def test_run_loop_budget_stops(state):
                               max_iters=2, plateau_k=99)
     assert result.stop_reason == "budget"
     assert result.n_iterations == 2
+
+
+def test_run_loop_rejects_empty_edit_without_evaluating(state):
+    n_evals = []
+    def ev(st):
+        n_evals.append(1)
+        return SimpleNamespace(objective=1.0, breakdown=SimpleNamespace(terms=[]))
+    policy = loop.ScriptedPolicy([loop.Action(thought="(unparseable)", ops=[])])
+    _, result = loop.run_loop(state, policy, ev, max_iters=4)
+    assert "no ops" in result.trajectory[0].note
+    assert result.trajectory[0].objective is None
+    assert len(n_evals) == 1                         # only the initial evaluation
+
+
+def test_run_loop_records_policy_provenance(state):
+    _, result = loop.run_loop(state, loop.ScriptedPolicy([]), _fake_eval(_sq_dev), max_iters=2)
+    assert result.policy == {"policy": "ScriptedPolicy"}
