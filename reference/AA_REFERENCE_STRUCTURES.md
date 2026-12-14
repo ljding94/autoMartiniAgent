@@ -36,30 +36,39 @@ cell. Bond lengths were verified to stay within 1.1–1.7 Å in every frame.
 
 ## Trajectories
 
-The full 200 ns water-free trajectories are committed alongside each structure as
-multi-frame `.gro`, since the single frames above are not sufficient for fitting
-bonded distributions:
+The full 200 ns water-free trajectories are committed alongside each structure, since
+the single frames above are not sufficient for fitting bonded distributions. Each is
+available in two formats holding identical data:
 
-| File | Frames | Spacing | Size |
-|---|---|---|---|
-| `pp/pp_no_water_1-200ns.gro` | 2000 | 100 ps | 16 MB |
-| `pla/pla_no_water_1-200ns.gro` | 2000 | 100 ps | 16 MB |
-| `ps/ps_no_water_1-200ns.gro` | 2000 | 100 ps | 28 MB |
-| `pvp/pvp_no_water_1-200ns.gro` | 2000 | 100 ps | 29 MB |
-| `pmma/pmma_no_water_1-200ns.gro` | 2000 | 100 ps | 26 MB |
+| File (use this) | Also committed as | Frames | Spacing | `.xtc` size | `.gro` size |
+|---|---|---|---|---|---|
+| `pp/pp_no_water_1-200ns.xtc` | `pp/pp_no_water_1-200ns.gro` | 2000 | 100 ps | 1.5 MB | 16 MB |
+| `pla/pla_no_water_1-200ns.xtc` | `pla/pla_no_water_1-200ns.gro` | 2000 | 100 ps | 1.6 MB | 16 MB |
+| `ps/ps_no_water_1-200ns.xtc` | `ps/ps_no_water_1-200ns.gro` | 2000 | 100 ps | 2.6 MB | 28 MB |
+| `pvp/pvp_no_water_1-200ns.xtc` | `pvp/pvp_no_water_1-200ns.gro` | 2000 | 100 ps | 2.8 MB | 29 MB |
+| `pmma/pmma_no_water_1-200ns.xtc` | `pmma/pmma_no_water_1-200ns.gro` | 2000 | 100 ps | 2.5 MB | 26 MB |
 
 Frame *i* is at *i* x 100 ps, so the span is 100 ps -> 200000 ps. Coordinate
-precision is 0.001 nm.
+precision is 0.001 nm in both formats. Pair either trajectory with the matching
+`<sys>_no_water.gro` as topology, e.g.
+`python -m agent.project --aa-top reference/pp/pp_no_water.gro --aa-traj reference/pp/pp_no_water_1-200ns.xtc --mapping ...`.
 
-> **Note on format choice.** These total ~115 MB; the identical data as `.xtc` is
-> ~15 MB, an 8x saving at the same 0.001 nm precision, and the repo's `.gitignore`
-> otherwise keeps bulk MD trajectories out of git (see its "Bulk MD trajectories"
-> section and `PSBMA_20mer_no_water_skip10.xtc`). The `.gro` form was committed by
-> explicit request. If repo size becomes a problem the `.xtc` equivalents are on T9
-> at `backup_research_onrl/systems/combined_nowat/` and are drop-in replacements --
-> `gmx` and MDAnalysis read either.
+> **Use the `.xtc` with MDAnalysis (and therefore with `agent.project`).**
+> MDAnalysis' GRO reader is single-frame: given a multi-frame `.gro` it returns only
+> the **first** frame, with no warning (`mda.Universe(top, "pp_no_water_1-200ns.gro")`
+> has `n_frames == 1`). `agent.project` now refuses a one-frame AA trajectory unless
+> `--allow-single-frame` / `allow_single_frame=True` is passed, so this fails loudly
+> instead of silently fitting one snapshot. `gmx` tools and `mdtraj` do read all
+> frames of the `.gro`.
+>
+> The `.xtc` files were converted from the committed `.gro` with
+> `mdtraj.load(gro, top=...).save_xtc(xtc)` (precision 1000 = 0.001 nm). The round
+> trip was checked frame by frame: 2000 frames, identical times and box, coordinates
+> equal to within float32 rounding (< 1e-6 nm). The `.gro` form was originally
+> committed by explicit request and is kept as the human-readable copy.
 
-The converter (`dcd2gmx.py`) and its own README are on T9 in that same directory.
+The DCD -> GROMACS converter (`dcd2gmx.py`) and its own README are on T9 at
+`backup_research_onrl/systems/combined_nowat/` (not in git).
 
 ## Notes for the mapping pipeline
 
