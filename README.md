@@ -21,7 +21,7 @@ clean Martini ones.
                         polymers,             → bond/angle          a target score
                         AutoMARTINI3 +        distributions         or budget hit
                         Martini Mapper        → Gaussian-fit
-                        for small mols)       RMSE + Martini
+                        for small mols)       R² + Martini
                                               rule check
 ```
 
@@ -33,6 +33,7 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 |---|---|---|
 | #1 Stage | AA PEO-20 reference data (CHARMM36, TIP3P, **NAMD 200 ns @ 100 ps → 2000 frames**) | `reference/peo20_solu/namd/` |
 | #1 Stage | AA PSBMA-20mer reference data (**500 ns @ 20 ps → 25 001 frames**, zwitterionic methacrylate) | `reference/PSBMA_20mer/` |
+| #1 Stage | AA PP, PLA, PS, PVP, PMMA 20-mers (benchmark set from `docs/TEST_SET.md`; 200 ns, 2000 frames each; mappings not built yet) | `reference/{pp,pla,ps,pvp,pmma}/`, `reference/AA_REFERENCE_STRUCTURES.md` |
 | #2 Process | Polyply CG topology for PEO-20 (20 × SN3r) + canonical AA→CG mapping | `reference/polyply_PEO20/` |
 | #2 Process | Auto-martiniM3 CG topology + AA→CG mapping tiled to PSBMA-20mer (120 beads: SC1 / TN5a / TP2a / Q1± / SC1 / Q1± per monomer + inter-monomer backbone bonds) | `reference/PSBMA_20mer/PSBMA20.itp`, `PSBMA20_mapping.json` |
 | #2 Process | mapping + topology regenerators | `scripts/build_peo20_mapping.py`, `scripts/build_psbma20_mapping.py`, `scripts/build_psbma20_itp.py` |
@@ -40,19 +41,29 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 | **#3 Evaluation** | **CG mapping scorer** — bonds grouped by `(b0, kb)`, angles by `(θ0, kₐ)`, per-group Gaussian fit scored by **R²** (density-space, tracks visual/physical fit quality) + Δ vs target, multi-panel PDFs + JSON. Only **bonded** angles (vertex bonded to both arms) are scored; an always-on **angle-coverage audit** flags bonded angles the itp omits, and `--all-bonded-angles` measures every one of them | `agent/score.py` |
 | **#4 Loop** | **Mapping-edit verbs** — `reassign_atoms` / `merge_beads` / `split_bead` on a `MappingState` (re-derive masses + heavy counts, maintain the bead-bond graph, emit a parameter-free `.itp`) | `agent/repair.py` |
 | **#4 Loop** | **Repair evaluator** — project → score → scalar **Gaussianity objective** `mean(1−R²)` over all bonds + all bonded angles (target-free); content-hash cached, `frame_stride` for fast interactive eval. Driver mode is **LLM-in-the-loop**: the agent reads the report, proposes an edit, re-evaluates | `agent/evaluate.py` |
-| tests | projector COM verification (incl. PBC-unwrap) + scorer end-to-end + repair verbs/objective (26 tests) | `tests/test_project.py`, `tests/test_score.py`, `tests/test_repair.py` |
+| **#3 Evaluation** | **Martini rule checker** — 2 to 4 heavy atoms per bead, charge only on Q-type beads, R/S/T size-class labels, bead-count plausibility, functional-group integrity (PSBMA sulfonate/ammonium); its error subset is the loop's hard constraint | `agent/rules.py` |
+| **#4 Loop** | **Autonomous loop** (SWE-agent style) — the LLM proposes edits as tool calls, the loop scores them, keeps the best valid mapping, feeds rule rejections back, and stops on budget, plateau or `submit`; best-of-N restarts; full trajectory log. Works with any OpenAI-compatible LLM endpoint | `agent/loop.py` |
+| **#4 Loop** | **Validation** — `rank` (perturb a good mapping, check the objective degrades) and `recover` (damage it, let the loop climb back) | `agent/validate.py` |
+| **#4 Loop** | **Ablation** — greedy (objective-only vs. chemistry-constrained) vs. the LLM agent on the same action space | `agent/ablation.py` |
+| results | findings log for the paper (R1–R5) and its rendered notebook | `RESULTS.md`, `result_note.html` |
+| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation (86 tests) | `tests/` |
 
-What's **not** built yet: the molecule classifier and backend dispatcher
-(#2), the Martini-rule checks (R/S/T sizing, Q-bead defaults) that would
-let the loop *auto-reject* size-violating edits (#3), the autonomous loop
-controller (`agent/loop.py`, #4), and the MCP + skill packaging
-(portability layer). The repair loop's edit verbs and Gaussianity objective
-(#4) now exist and are driven **LLM-in-the-loop**. Next is `agent/loop.py`:
-a minimal, **SWE-agent-style** Python controller — the `repair.py` verbs are
-the curated action space, the `evaluate.py` score report is the feedback
-observation, and a swappable policy (LLM now, a deterministic baseline for
-the agentic-vs-deterministic ablation) drives keep-best-valid iteration until
-a budget/plateau/`submit` stop. See [`PROGRESS.md`](PROGRESS.md) §4.
+What's **not** built yet: the molecule classifier and cold-start backend
+dispatcher (#2), mappings for the five new benchmark polymers, generic
+functional-group detection (the FG rule names PSBMA's atoms; SMARTS/RDKit is a
+TODO), and the MCP + skill packaging (portability layer). See
+[`PROGRESS.md`](PROGRESS.md) for the plan and status log, and
+[`RESULTS.md`](RESULTS.md) for the findings so far.
+
+## Install
+
+```sh
+pip install -r requirements.txt   # MDAnalysis, mdtraj, numpy, scipy, matplotlib, requests, pytest
+```
+
+That covers the projector, scorer, loop and tests. The cold-start mappers
+(AutoMARTINI3, Polyply, RDKit) are only needed to regenerate initial mappings; the
+`autom3` conda environment below has them.
 
 ## Try it (PEO-20, end-to-end)
 
@@ -142,11 +153,29 @@ windows one carbon — ester → `-O-CH₂-CH₂-`, ammonium → `N⁺(CH₃)₂
 0.840→0.894), while keeping every bead ≤ 4 heavy atoms. The repaired mapping, its
 itp, before/after PDFs and a provenance log land in `derived/PSBMA20/repair/`.
 (The *unconstrained* optimum reaches −19 % but needs a 5-heavy bead — the
-Gaussianity-vs-Martini-sizing tension a rule checker will arbitrate.)
+Gaussianity-vs-Martini-sizing tension that the rule checker now arbitrates.)
 
 The rule checker (`agent/rules.py`) keeps every bead at **2 to 4 heavy atoms**.
 The floor matters as much as the cap: the objective also rewards splitting into
 one-atom beads, which some LLMs did until the rule was stated (RESULTS.md, R5).
+
+Run the autonomous loop (the LLM proposes the edits; see the next section for
+choosing a model):
+
+```sh
+python -m agent.loop \
+  --mapping   reference/PSBMA_20mer/PSBMA20_mapping.json \
+  --itp       reference/PSBMA_20mer/PSBMA20.itp \
+  --aa-top    reference/PSBMA_20mer/PSBMA_20mer_no_water.gro \
+  --aa-traj   reference/PSBMA_20mer/PSBMA_20mer_no_water_skip10.xtc \
+  --cg-struct reference/PSBMA_20mer/PSBMA_20mer_no_water.gro \
+  --frame-stride 25 --restarts 3 --show-atom-bonds
+```
+
+`--policy scripted --scripted-ops examples/psbma_w2_ops.json` replays a fixed
+edit list instead of calling an LLM (see [`examples/`](examples/README.md)).
+`python -m agent.validate rank|recover` and `python -m agent.ablation` take the
+same inputs.
 
 ### Choosing the LLM (any OpenAI-compatible endpoint)
 
@@ -235,38 +264,38 @@ residue) for human inspection.
 
 ## First numbers
 
-Goodness-of-fit is reported as **cross-entropy** `H(measured, fitted-Gaussian)`
-in nats — H → self-entropy of the measured histogram when the fit is perfect
-(a few nats for our bin resolution), and grows when the measured distribution
-has mass where the fitted Gaussian is ≈ 0 (bimodal / non-Gaussian).
+Goodness of fit is **R²** of a single-Gaussian fit to each term's histogram, in
+density space (1 = a perfect Gaussian). It replaced RMSE and cross-entropy, which
+were not comparable across terms or ran opposite to visual fit quality (see the
+methods notes in [`RESULTS.md`](RESULTS.md)). Δ is the fitted mean minus the
+`.itp` target. Numbers from `derived/*/score_report.json`.
 
-**PEO-20** (single bead type: SN3r; 2000 frames @ 100 ps; end_exclude=2):
+**PEO-20** (single bead type SN3r; 2000 frames @ 100 ps):
 
-| term | Gaussian fit μ | fit σ | H (nats) | target | **Δ vs target** |
+| term | μ_fit | σ_fit | R² | target | **Δ vs target** |
 |---|---:|---:|---:|---:|---:|
-| bond `SN3r-SN3r` (nm) | 0.3301 | 0.0114 | 4.37 | 0.360 | **−0.033** |
-| angle `SN3r-SN3r-SN3r` (°) | 129.86 | 13.07 | 4.24 | 123 | **+7.8** |
+| bond `SN3r-SN3r` (nm) | 0.330 | 0.012 | 0.976 | 0.360 | **−0.032** |
+| angle `SN3r-SN3r-SN3r` (°) | 129.7 | 13.0 | 0.981 | 123 | **+7.7** |
 
-**PSBMA-20mer** (6 beads / monomer; 25 001 frames @ 20 ps; end_exclude=1):
+**PSBMA-20mer** (6 beads / monomer; 25 001 frames @ 20 ps; auto-martiniM3
+targets from `PSBA.itp`, inter-monomer backbone tiled with Martini-3 methacrylate
+defaults b0 = 0.27 nm, kb = 7500):
 
-Bond groups (auto-martiniM3 targets from `PSBA.itp`, inter-monomer backbone
-tiled with Martini-3 methacrylate defaults b0=0.27 / kb=7500):
-
-| bond group | μ_fit (nm) | σ | H (nats) | target | Δ | n_obs |
+| term | μ_fit | σ_fit | R² | target | Δ | n_obs |
 |---|---:|---:|---:|---:|---:|---:|
-| `SC1-TN5a` (backbone→carbonyl) | 0.253 | 0.008 | 5.01 | 0.24 | **+0.019** | 475 019 |
-| `TN5a-TP2a` (carbonyl→ester O) | 0.198 | 0.005 | 3.71 | 0.24 | **−0.036** | 500 020 |
-| `Q1-SC1 #1` (propyl-sulfonate) | 0.270 | 0.007 | 5.18 | 0.26 | +0.016 | 475 019 |
-| `SC1-SC1` (inter-monomer backbone) | 0.255 | 0.011 | **6.64** | 0.27 | −0.001 | 450 018 |
-| `Q1-TP2a` (ester→ammonium) | 0.294 | 0.010 | **6.20** | 0.31 | −0.019 | 500 020 |
-| `Q1-SC1 #2` (ammonium→propyl) | 0.305 | 0.005 | 4.78 | 0.33 | −0.024 | 500 020 |
+| bond `SC1-TN5a` (backbone→carbonyl, nm) | 0.254 | 0.008 | 0.998 | 0.24 | +0.014 | 500 020 |
+| bond `TN5a-TP2a` (carbonyl→ester O) | 0.198 | 0.005 | 0.999 | 0.24 | **−0.042** | 500 020 |
+| bond `Q1-SC1 #1` (propyl–sulfonate) | 0.270 | 0.007 | 0.993 | 0.26 | +0.013 | 500 020 |
+| bond `SC1-SC1` (inter-monomer backbone) | 0.255 | 0.011 | 0.952 | 0.27 | −0.005 | 475 019 |
+| bond `Q1-TP2a` (ester→ammonium) | 0.294 | 0.010 | **0.892** | 0.31 | −0.022 | 500 020 |
+| bond `Q1-SC1 #2` (ammonium→propyl) | 0.305 | 0.005 | 1.000 | 0.33 | −0.026 | 500 020 |
+| angle `SC1-TN5a-TP2a` (°) | 97.4 | 5.7 | 0.996 | 122.2 | **−24.7** | 500 020 |
 
-Angle groups tell a much sharper story — many groups have Δ > 25° or σ > 25°,
-so the single-Gaussian fit is really a goodness-of-fit metric that flags
-"auto-martiniM3's angle parameterization for this zwitterion doesn't survive
-AA validation". This is exactly the signal `tests/fixtures/psbma/README.md`
-foreshadowed as "surprise success (needs chemistry review)".
-See `derived/PSBMA20/{bond,angle}_hists.pdf`.
+Only the one bonded angle the `.itp` defines is scored here; the angle-coverage
+audit (`score_report_all_angles.json`) measures the five it omits, including the
+bimodal `SC1-Q1-TP2a` (R² 0.84) that the repair loop targets. The `Q1-TP2a` bond
+and that angle are the terms the W2 repair fixes (R² 0.892 → 0.996 and 0.840 →
+0.894). See `derived/PSBMA20/{bond,angle}_hists.pdf`.
 
 The projection itself is verified bit-exact against a hand-coded COM in
 `tests/test_project.py`, so the Δ's above are real chemistry signals — not
@@ -279,16 +308,25 @@ autoMartiniAgent/
 ├── agent/                      # core agent code
 │   ├── project.py              # #3 — AA→CG trajectory projector
 │   ├── score.py                # #3 — Gaussian-fit bond/angle scorer vs .itp target
+│   ├── rules.py                # #3 — Martini rule checker (2–4 heavy/bead, charge, FG integrity)
 │   ├── repair.py               # #4 — mapping-edit verbs (reassign/merge/split)
-│   └── evaluate.py             # #4 — project→score→Gaussianity-error loop evaluator
+│   ├── evaluate.py             # #4 — project→score→Gaussianity-error loop evaluator
+│   ├── loop.py                 # #4 — autonomous loop + LLM policy (any OpenAI-compatible endpoint)
+│   ├── validate.py             # #4 — rank / recover validation
+│   └── ablation.py             # #4 — greedy vs. LLM ablation
 ├── scripts/                    # standalone helpers
 │   ├── build_peo20_mapping.py  # build PEO20_mapping.json + PEO20.map
-│   └── check_peo20_mapping.py  # single-frame mapping sanity check
+│   ├── check_peo20_mapping.py  # single-frame mapping sanity check
+│   ├── build_psbma20_mapping.py, build_psbma20_itp.py  # PSBMA-20 mapping + topology
+│   └── build_result_note.py, build_progress_html.py    # render RESULTS.md / PROGRESS.md to HTML
+├── examples/                   # scripted W2 repair + LLM endpoint config template
+├── docs/TEST_SET.md            # 8-polymer benchmark spec
 ├── reference/                  # inputs (committed)
 │   ├── gromacs/                # AA PEO-20 (legacy 10-frame GROMACS dump)
 │   ├── peo20_solu/             # AA PEO-20 production: NAMD, 2000 frames, solvated
 │   ├── polyply_PEO20/          # PEO-20 CG topology + AA→CG mapping
 │   ├── PSBMA_20mer/            # AA PSBMA-20mer 25k-frame trajectory (.xtc gitignored) + CG topology + mapping
+│   ├── pp/, pla/, ps/, pvp/, pmma/  # AA benchmark 20-mers (see AA_REFERENCE_STRUCTURES.md)
 │   └── email_chain.md          # April 2026 ORNL conversation seed
 ├── validation/                 # ad-hoc analysis notebooks/scripts (e.g. Chris's PR)
 │   └── PEO20/                  # superseded by agent/score.py — kept as worked example
@@ -296,8 +334,10 @@ autoMartiniAgent/
 ├── vendor/                     # third-party backends (gitignored)
 │   └── Automartini_M3/         # logP-based small-molecule mapper
 ├── derived/                    # runtime outputs (committed as reference snapshots; regeneratable from inputs)
-├── PROGRESS.md                 # full plan, scope, status log
-├── program.md                  # agent-runnable protocol (draft)
+├── RESULTS.md                  # findings log (R1–R5); result_note.html renders it
+├── PROGRESS.md                 # full plan, scope, status log; PROGRESS.html renders it
+├── program.md                  # agent-runnable protocol (original design draft)
+├── requirements.txt
 └── README.md                   # this file
 ```
 
