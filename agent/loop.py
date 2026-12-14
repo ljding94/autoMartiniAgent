@@ -173,6 +173,100 @@ def default_rule_check(state: _repair.MappingState) -> list[str]:
     return hard_violations(state)
 
 
+# ---------- atom connectivity (optional extra observation) ----------
+
+_LONG_BOND_ELEMENTS = {"S", "P", "CL", "BR"}
+
+
+def _bond_cutoff_nm(name_a: str, name_b: str) -> float:
+    """Heavy-atom bond cutoff: 0.17 nm (C/N/O bonds are <= ~0.155 nm, 1-3 contacts
+    >= ~0.24 nm), widened to 0.19 nm when S/P/Cl/Br is involved (C-S ~0.18 nm)."""
+    els = {_repair._element_of(name_a), _repair._element_of(name_b)}
+    return 0.19 if els & _LONG_BOND_ELEMENTS else 0.17
+
+
+def format_atom_bonds(
+    cur: dict[int, str],
+    prev: dict[int, str],
+    nxt: dict[int, str],
+    dist: Callable[[int, int], float],
+) -> str:
+    """One observation line listing heavy-atom covalent bonds of a monomer.
+
+    ``cur`` / ``prev`` / ``nxt`` map AA atom index -> name for the heavy atoms of a
+    monomer and its neighbours (empty dicts if none); ``dist(i, j)`` returns a typical
+    (e.g. median) distance in nm. Bonds = pairs closer than ``_bond_cutoff_nm``.
+    """
+    names = {**prev, **nxt, **cur}
+
+    def bonded(i: int, j: int) -> bool:
+        return dist(i, j) < _bond_cutoff_nm(names[i], names[j])
+
+    key = lambda s: (len(s), s)  # noqa: E731
+    ids = sorted(cur)
+    intra = sorted({tuple(sorted((cur[i], cur[j]), key=key))
+                    for a, i in enumerate(ids) for j in ids[a + 1:] if bonded(i, j)},
+                   key=lambda p: (key(p[0]), key(p[1])))
+    inter = [f"{cur[i]}-{other[j]}({tag})"
+             for tag, other in (("previous monomer", prev), ("next monomer", nxt))
+             for i in ids for j in sorted(other) if bonded(i, j)]
+    text = ("covalent bonds between heavy atoms (same atom names in every monomer): "
+            + ", ".join(f"{x}-{y}" for x, y in intra))
+    if inter:
+        text += "; backbone links: " + ", ".join(inter)
+    return text
+
+
+def infer_atom_bonds(
+    state: _repair.MappingState,
+    aa_top: str | Path,
+    aa_traj: str | Path | list,
+    *,
+    n_frames: int = 200,
+) -> str | None:
+    """Infer a mid-chain monomer's heavy-atom bonds from the AA trajectory and render
+    them with ``format_atom_bonds`` (None if the mapping is not monomer-regular).
+
+    Uses the MEDIAN distance over ~``n_frames`` evenly spaced frames, because a
+    single frame can carry strained 1-3 contacts short enough to look bonded. The
+    AA topology need not carry bonds (a ``.gro`` works). Showing these bonds to the
+    policy (``--show-atom-bonds``) saves it from inferring the molecule's structure
+    from atom names, which is what made a local reasoning model either think until
+    ``max_tokens`` or guess; with them it found the PSBMA repair (RESULTS.md R5).
+    """
+    import MDAnalysis as mda
+    import numpy as np
+    from MDAnalysis.lib.distances import distance_array
+
+    try:
+        n_mon, bpm = _beads_per_monomer(state)
+    except ValueError:
+        return None
+
+    def heavy_of(m: int) -> dict[int, str]:
+        if not 0 <= m < n_mon:
+            return {}
+        out: dict[int, str] = {}
+        for r in range(1, bpm + 1):
+            b = state.bead(m * bpm + r)
+            out.update({i: nm for i, nm in zip(b["atom_indices"], b["atom_names"])
+                        if i in state.heavy_atoms})
+        return out
+
+    mid = n_mon // 2
+    cur, prev, nxt = heavy_of(mid), heavy_of(mid - 1), heavy_of(mid + 1)
+    idx = sorted(set(cur) | set(prev) | set(nxt))
+    traj = [str(p) for p in aa_traj] if isinstance(aa_traj, (list, tuple)) else str(aa_traj)
+    u = mda.Universe(str(aa_top), traj)
+    ag = u.atoms[[i - 1 for i in idx]]
+    step = max(1, len(u.trajectory) // max(1, n_frames))
+    stack = [distance_array(ag.positions, ag.positions, box=ts.dimensions) / 10.0  # Å -> nm
+             for ts in u.trajectory[::step]]
+    med = np.median(np.asarray(stack), axis=0)
+    pos = {i: k for k, i in enumerate(idx)}
+    return format_atom_bonds(cur, prev, nxt, lambda i, j: float(med[pos[i], pos[j]]))
+
+
 # ---------- observation ----------
 
 
@@ -184,9 +278,11 @@ def format_observation(
     it: int,
     max_iters: int,
     last_result: str | None,
+    atom_bonds: str | None = None,
 ) -> str:
     """Render the feedback the policy sees each step: objective, worst terms,
-    and one monomer's bead layout (roles + atom names) so it can pick an edit."""
+    and one monomer's bead layout (roles + atom names) so it can pick an edit.
+    ``atom_bonds`` (from ``infer_atom_bonds``) is appended when given."""
     lines = [
         f"iteration {it}/{max_iters} | current objective {ev.objective:.4f} "
         f"(lower is better) | best so far {best_obj:.4f}"
@@ -214,6 +310,8 @@ def format_observation(
                          "roles): " + ", ".join(f"{i}-{j}" for i, j in intra))
     except ValueError:
         lines.append(f"(irregular monomer structure: {state.n_beads} beads)")
+    if atom_bonds:
+        lines.append("  " + atom_bonds)
     return "\n".join(lines)
 
 
@@ -639,6 +737,7 @@ def run_loop(
     rule_check: Callable[[_repair.MappingState], list[str]] = default_rule_check,
     max_iters: int = 12,
     plateau_k: int = 4,
+    atom_bonds: str | None = None,
 ) -> tuple[_repair.MappingState, LoopResult]:
     """Drive ``policy`` over ``state``, returning the best valid mapping + a log.
 
@@ -658,7 +757,7 @@ def run_loop(
     for it in range(1, max_iters + 1):
         obs = format_observation(
             working, working_ev, best_obj=best_obj, it=it, max_iters=max_iters,
-            last_result=last_result,
+            last_result=last_result, atom_bonds=atom_bonds,
         )
         action = policy.propose(obs)
 
@@ -769,6 +868,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--frame-stride", type=int, default=25)
     p.add_argument("--max-iters", type=int, default=12)
     p.add_argument("--plateau-k", type=int, default=4)
+    p.add_argument("--show-atom-bonds", action="store_true",
+                   help="add the monomer's heavy-atom bonds (inferred from the AA "
+                        "trajectory) to every observation; recommended for local models")
     p.add_argument("--restarts", type=int, default=1,
                    help="run the loop N times (fresh policy each) and keep the best "
                         "— best-of-N to beat LLM sampling variance")
@@ -804,10 +906,15 @@ def main(argv: list[str] | None = None) -> None:
         print(f"  restart {k}/{args.restarts}: {r.initial_objective:.4f} -> "
               f"{r.best_objective:.4f} ({r.stop_reason}, {r.n_iterations} steps)")
 
+    atom_bonds = (infer_atom_bonds(state, args.aa_top, args.aa_traj)
+                  if args.show_atom_bonds else None)
+    if atom_bonds:
+        print("  " + atom_bonds)
     best_state, result = run_loop_restarts(
         state, make_policy, evaluate_fn, restarts=args.restarts,
         on_restart=on_restart if args.restarts > 1 else None,
         ref_positions=ref, max_iters=args.max_iters, plateau_k=args.plateau_k,
+        atom_bonds=atom_bonds,
     )
 
     print(f"loop finished ({result.stop_reason}) after {result.n_iterations} step(s)")

@@ -180,6 +180,15 @@ use `"tool_choice": "required"` plus `--no-thinking` — with thinking off, vLLM
 constrains the reply to a valid tool call. The model's rationale still lands in
 each edit's `thought` field.
 
+**Show the atom bonds to smaller models.** `--show-atom-bonds` (on `agent.loop`,
+`agent.validate recover` and `agent.ablation`) adds one line to every observation
+listing a monomer's heavy-atom bonds, inferred from median distances over the AA
+trajectory. Without it the model must work out the molecule's connectivity from
+atom names. On PSBMA, a local model with thinking off found the repair in 0 of 3
+restarts without the bonds and 3 of 5 with them (see RESULTS.md, R5). Also give it
+room: `--plateau-k 8 --restarts 5`. The option is off by default so the paper's
+Claude results reproduce unchanged.
+
 Every loop trajectory records the policy it ran with (`policy` in
 `trajectory.json`: model, endpoint, tool_choice, extra_body — never the key), so
 results from different models stay attributable.

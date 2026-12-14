@@ -223,6 +223,7 @@ def run_recover(
     max_iters: int = 8,
     plateau_k: int = 4,
     on_step=None,
+    atom_bonds: str | None = None,
 ) -> list[RecoverRow]:
     """For each perturbation: degrade the good mapping, run the loop, and measure how
     far it climbs back (objective recovery + how much of the original grouping it
@@ -236,6 +237,7 @@ def run_recover(
         best, result = _loop.run_loop_restarts(
             degraded, make_policy, evaluate_fn, restarts=restarts,
             ref_positions=ref_positions, max_iters=max_iters, plateau_k=plateau_k,
+            atom_bonds=atom_bonds,
         )
         rec = float(result.best_objective)
         frac = (deg - rec) / (deg - good) if deg > good else float("nan")
@@ -328,6 +330,8 @@ def _add_llm_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--restarts", type=int, default=2)
     p.add_argument("--max-iters", type=int, default=8)
     p.add_argument("--plateau-k", type=int, default=4)
+    p.add_argument("--show-atom-bonds", action="store_true",
+                   help="add the monomer's heavy-atom bonds to every observation")
 
 
 def _cmd_recover(args) -> None:
@@ -346,9 +350,11 @@ def _cmd_recover(args) -> None:
         print(f"  {r.label:<20} degraded {r.degraded:.4f} -> recovered {r.recovered:.4f}  "
               f"({100*r.recovery_fraction:.0f}% of the gap closed, grouping {100*r.grouping_match:.0f}%)")
 
+    atom_bonds = (_loop.infer_atom_bonds(state, args.aa_top, args.aa_traj)
+                  if args.show_atom_bonds else None)
     rows = run_recover(state, make_policy, evaluate_fn, ref_positions=ref,
                        restarts=args.restarts, max_iters=args.max_iters,
-                       plateau_k=args.plateau_k, on_step=on_step)
+                       plateau_k=args.plateau_k, on_step=on_step, atom_bonds=atom_bonds)
     good = rows[0].good if rows else float("nan")
     from dataclasses import asdict
     out_dir = Path(args.out_dir or f"derived/{mol}")

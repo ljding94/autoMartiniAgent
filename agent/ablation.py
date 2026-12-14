@@ -154,6 +154,7 @@ def run_ablation(
     llm_max_iters: int = 10,
     llm_plateau_k: int = 5,
     on_result=None,
+    atom_bonds: str | None = None,
 ) -> AblationResult:
     """Three strategies over the same action space + objective, tracking chemical
     validity (functional-group integrity):
@@ -193,7 +194,8 @@ def run_ablation(
     # 3. the LLM agent — given no FG rule; does chemical reasoning keep it valid?
     best, result = _loop.run_loop_restarts(
         state, make_llm_policy, evaluate_fn, restarts=llm_restarts,
-        ref_positions=ref_positions, max_iters=llm_max_iters, plateau_k=llm_plateau_k)
+        ref_positions=ref_positions, max_iters=llm_max_iters, plateau_k=llm_plateau_k,
+        atom_bonds=atom_bonds)
     _emit(SearchResult("agent (LLM, no FG rule)", float(result.best_objective),
                        max(1, result.n_iterations), result.best_objective <= target, fg_ok(best)))
 
@@ -250,6 +252,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--target", type=float, default=0.0375)
     p.add_argument("--work-root", default=None)
     p.add_argument("--out-dir", default=None)
+    p.add_argument("--show-atom-bonds", action="store_true",
+                   help="add the monomer's heavy-atom bonds to the LLM's observations")
     add_llm_args(p, model="anthropic/claude-opus-4.8", temperature=0.6)
     args = p.parse_args(argv)
 
@@ -269,8 +273,11 @@ def main(argv: list[str] | None = None) -> None:
 
     fgs = rules.FUNCTIONAL_GROUPS_PSBMA if mol.upper().startswith("PSBMA") else None
     print(f"ablation for {mol}  (functional-group integrity: {'on' if fgs else 'off'})\n")
+    atom_bonds = (_loop.infer_atom_bonds(state, args.aa_top, args.aa_traj)
+                  if args.show_atom_bonds else None)
     result = run_ablation(state, make_policy, evaluate_fn, ref_positions=ref,
                           functional_groups=fgs, target=args.target, llm_restarts=args.restarts,
+                          atom_bonds=atom_bonds,
                           on_result=lambda r: print(
                               f"  {r.method:<26} best {r.best_objective:.4f}  "
                               f"{r.n_evaluations:>4} evals  "

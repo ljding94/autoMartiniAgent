@@ -191,3 +191,43 @@ def test_run_loop_rejects_empty_edit_without_evaluating(state):
 def test_run_loop_records_policy_provenance(state):
     _, result = loop.run_loop(state, loop.ScriptedPolicy([]), _fake_eval(_sq_dev), max_iters=2)
     assert result.policy == {"policy": "ScriptedPolicy"}
+
+
+# ---------- atom-bond observation ----------
+
+
+def test_format_atom_bonds_cutoffs_and_backbone():
+    cur = {1: "C1", 2: "C2", 3: "S", 4: "O3"}
+    nxt = {11: "C1"}
+    d = {(1, 2): 0.153, (2, 3): 0.240,   # 1-3 contact: not a bond
+         (3, 4): 0.146, (1, 3): 0.182,   # C-S at 0.182 nm: bonded (S widens the cutoff)
+         (2, 11): 0.155}
+    dist = lambda i, j: d.get((min(i, j), max(i, j)), 0.5)
+    text = loop.format_atom_bonds(cur, {}, nxt, dist)
+    assert "C1-C2" in text and "S-O3" in text and "S-C1" in text
+    assert "S-C2" not in text and "C2-S" not in text
+    assert "backbone links: C2-C1(next monomer)" in text
+
+
+def test_infer_atom_bonds_psbma_chemistry(state):
+    gro = REPO / "reference/PSBMA_20mer/PSBMA_20mer_no_water.gro"
+    text = loop.infer_atom_bonds(state, gro, gro)          # single frame is enough here
+    for bond in ("C5-C6", "N-C6", "N-C9", "C4-O2", "C5-O2", "S-C11", "S-O3"):
+        assert bond in text, bond
+    assert "C6-C9" not in text and "C4-C5" not in text   # not covalently bonded
+    assert "C2-C1(next monomer)" in text
+
+
+def test_run_loop_shows_atom_bonds_in_observation(state):
+    seen = []
+
+    class Spy(loop.ScriptedPolicy):
+        def propose(self, observation):
+            seen.append(observation)
+            return super().propose(observation)
+
+    loop.run_loop(state, Spy([]), _fake_eval(_sq_dev), max_iters=2, atom_bonds="covalent bonds: X-Y")
+    assert seen and seen[0].rstrip().endswith("covalent bonds: X-Y")
+    seen.clear()
+    loop.run_loop(state, Spy([]), _fake_eval(_sq_dev), max_iters=2)
+    assert "covalent bonds" not in seen[0]
