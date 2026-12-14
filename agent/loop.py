@@ -358,9 +358,12 @@ class LLMPolicy:
       tool, and it stops reasoning models from replying with prose instead.
     - ``extra_body``: extra JSON merged into every request, for server-specific
       options such as ``{"chat_template_kwargs": {"enable_thinking": false}}``.
-    - ``max_retries``: if a reply has no tool call (e.g. a reasoning model hit
-      ``max_tokens`` mid-thought), re-ask this many times with a reminder before
-      giving up. Giving up is logged as a ``submit`` with the reason.
+    - ``max_retries``: if a reply is not a usable action — no tool call (e.g. a
+      reasoning model hit ``max_tokens`` mid-thought), or an ``edit_mapping`` call
+      with no ops / unparseable arguments — re-ask this many times with a reminder
+      before giving up. Retries are stateless: failed attempts and reminders are
+      never kept in the conversation, so the model cannot copy a bad reply on later
+      turns. Giving up is logged as a ``submit`` with the reason.
     - ``timeout``: seconds per HTTP request (a busy shared cluster can queue a
       request for minutes).
     """
@@ -411,14 +414,14 @@ class LLMPolicy:
                 "tool_choice": self._tool_choice, "extra_body": self._extra_body,
                 "max_retries": self._max_retries}
 
-    def _post(self) -> dict:
+    def _post(self, messages: list[dict]) -> dict:
         headers = {"Content-Type": "application/json",
                    "X-Title": "autoMartiniAgent repair loop"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         body = dict(self._extra_body)
         body.update({"model": self._model, "max_tokens": self._max_tokens,
-                     "temperature": self._temperature, "messages": self._messages,
+                     "temperature": self._temperature, "messages": messages,
                      "tools": self._tools, "tool_choice": self._tool_choice})
         resp = self._requests.post(self._base_url + "/chat/completions", headers=headers,
                                    json=body, timeout=self._timeout)
@@ -439,6 +442,31 @@ class LLMPolicy:
             return None
         return parsed if isinstance(parsed, dict) else None
 
+    @classmethod
+    def _usable(cls, msg: dict) -> tuple[dict | None, dict | None, str]:
+        """Return ``(tool_call, args, "")`` for a usable action, else ``(None, None, why)``.
+
+        Usable = a ``submit`` call, or an ``edit_mapping`` call whose arguments parse
+        to an object with a non-empty ``ops`` list.
+        """
+        tool_calls = msg.get("tool_calls") or []
+        if not tool_calls:
+            return None, None, "did not call a tool"
+        tc = tool_calls[0]
+        fn = tc.get("function") or {}
+        name = fn.get("name")
+        args = cls._parse_arguments(fn.get("arguments"))
+        if name == "submit":
+            return tc, args or {}, ""
+        if name != "edit_mapping":
+            return None, None, f"called an unknown tool {name!r}"
+        if args is None:
+            return None, None, "called edit_mapping with arguments that are not valid JSON"
+        ops = args.get("ops")
+        if not isinstance(ops, list) or not ops:
+            return None, None, "called edit_mapping with no ops"
+        return tc, args, ""
+
     def propose(self, observation: str) -> Action:
         if self._pending_tool_call_id is None:
             self._messages.append({"role": "user", "content": observation})
@@ -447,26 +475,24 @@ class LLMPolicy:
                                    "content": observation})
         self._pending_tool_call_id = None
 
-        finish = None
+        why, finish = "", None
         for attempt in range(self._max_retries + 1):
-            choice = self._post()
+            messages = self._messages
+            if attempt:  # stateless retry: the failed reply + reminder never enter history
+                cut = " and was cut off at the token limit" if finish == "length" else ""
+                messages = self._messages + [{"role": "user", "content": (
+                    f"Your last reply {why}{cut}. Keep your reasoning brief and respond now "
+                    f"by calling edit_mapping with at least one op, or submit.")}]
+            choice = self._post(messages)
             msg = choice.get("message") or {}
             finish = choice.get("finish_reason")
-            tool_calls = msg.get("tool_calls") or []
-            if tool_calls:
+            tc, args, why = self._usable(msg)
+            if tc is not None:
                 break
-            # No tool call: prose reply, or a reasoning model cut off at max_tokens.
-            self._messages.append({"role": "assistant", "content": msg.get("content") or ""})
-            if attempt < self._max_retries:
-                cut = " (it was cut off at the token limit)" if finish == "length" else ""
-                self._messages.append({"role": "user", "content": (
-                    f"Your last reply did not call a tool{cut}. Keep your reasoning brief and "
-                    f"respond now by calling edit_mapping with one or more ops, or submit.")})
         else:
-            return Action(thought=f"(no tool call after {self._max_retries + 1} attempt(s); "
-                                  f"last finish_reason={finish})", submit=True)
+            return Action(thought=f"(no usable action after {self._max_retries + 1} attempt(s): "
+                                  f"last reply {why}; finish_reason={finish})", submit=True)
 
-        tc = tool_calls[0]
         fn = tc.get("function") or {}
         raw_args = fn.get("arguments")
         # keep exactly one tool_call in history so we owe exactly one tool response
@@ -478,12 +504,9 @@ class LLMPolicy:
                                          else json.dumps(raw_args or {})}}],
         })
         self._pending_tool_call_id = tc["id"]
-        args = self._parse_arguments(raw_args)
         if fn.get("name") == "submit":
-            return Action(thought=(args or {}).get("thought", ""), submit=True)
-        if args is None:
-            return Action(thought="(unparseable edit_mapping arguments)", ops=[])
-        return Action(thought=args.get("thought", ""), ops=args.get("ops", []) or [])
+            return Action(thought=args.get("thought", ""), submit=True)
+        return Action(thought=args.get("thought", ""), ops=args["ops"])
 
 
 # ---------- LLM endpoint configuration (shared by loop / validate / ablation CLIs) ----------

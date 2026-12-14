@@ -134,11 +134,37 @@ def test_dict_arguments_accepted_and_history_stays_valid(fake_post):
     assert msgs[-1] == {"role": "tool", "tool_call_id": "call_edit_mapping", "content": "obs2"}
 
 
-def test_unparseable_arguments_give_empty_ops(fake_post):
+def test_empty_ops_is_retried_and_kept_out_of_history(fake_post):
+    calls, queue = fake_post
+    queue.append(_choice(tool="edit_mapping", args='{"thought": "", "ops": []}'))
+    queue.append(_choice(tool="edit_mapping", args=EDIT))
+    queue.append(_choice(tool="submit", args="{}"))
+    pol = LLMPolicy("ergo", base_url="http://x/v1")
+    a = pol.propose("obs1")
+    assert a.ops and not a.submit and len(calls) == 2
+    assert "with no ops" in calls[1]["messages"][-1]["content"]
+    pol.propose("obs2")
+    # the failed empty call and the reminder never entered the conversation
+    hist = calls[2]["messages"]
+    assert [m["role"] for m in hist] == ["system", "user", "assistant", "tool"]
+    assert '"ops": []' not in json.dumps(hist)
+
+
+def test_unparseable_arguments_are_retried(fake_post):
     calls, queue = fake_post
     queue.append(_choice(tool="edit_mapping", args="{not json"))
+    queue.append(_choice(tool="edit_mapping", args=EDIT))
     a = LLMPolicy("ergo", base_url="http://x/v1").propose("obs")
-    assert a.ops == [] and not a.submit and "unparseable" in a.thought
+    assert a.ops and "not valid JSON" in calls[1]["messages"][-1]["content"]
+
+
+def test_persistent_empty_edits_give_up_as_submit(fake_post):
+    calls, queue = fake_post
+    queue.extend([_choice(tool="edit_mapping", args="{}")] * 3)
+    pol = LLMPolicy("ergo", base_url="http://x/v1", max_retries=2)
+    a = pol.propose("obs")
+    assert a.submit and "with no ops" in a.thought and len(calls) == 3
+    assert pol._pending_tool_call_id is None   # nothing owed; next obs goes as a user turn
 
 
 def test_describe_has_no_secret(fake_post, monkeypatch):
