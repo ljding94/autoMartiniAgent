@@ -11,6 +11,7 @@ dist/
 vendor/
 .pytest_cache/
 .*_offsets.npz
+.*_offsets.lock
 
 # Bulk MD trajectories — kept locally, not in git
 *.dcd

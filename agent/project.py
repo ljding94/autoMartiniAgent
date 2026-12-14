@@ -19,6 +19,10 @@ CLI::
     --mapping reference/polyply_PEO20/PEO20_mapping.json \\
     --out-dir derived/PEO20
 
+A trajectory that resolves to a single frame is rejected unless
+``--allow-single-frame`` is given (MDAnalysis silently reads only the first
+frame of a multi-frame ``.gro``; use ``.xtc`` for trajectories).
+
 Output filenames default to ``<molecule>_cg.xtc`` and ``<molecule>_cg.gro``
 inside ``--out-dir`` (the dir is created if absent).
 """
@@ -145,6 +149,37 @@ def _bead_com(bead_group, box) -> np.ndarray:
     return (masses[:, None] * pos).sum(axis=0) / masses.sum()
 
 
+class SingleFrameTrajectoryError(ValueError):
+    """The AA trajectory resolved to a single frame when many were expected."""
+
+
+def _check_frame_count(
+    universe: mda.Universe, traj_arg: str | list[str], allow_single_frame: bool
+) -> None:
+    """Refuse a one-frame AA trajectory unless the caller opted in.
+
+    MDAnalysis' GRO reader is single-frame: given a multi-frame ``.gro`` it
+    silently returns only the first frame. Every downstream bond/angle
+    distribution would then be built from one snapshot, so fail loudly here.
+    """
+    n_frames = universe.trajectory.n_frames
+    if n_frames != 1 or allow_single_frame:
+        return
+    paths = [traj_arg] if isinstance(traj_arg, str) else list(traj_arg)
+    hint = ""
+    if any(Path(p).suffix.lower() == ".gro" for p in paths):
+        hint = (
+            " MDAnalysis reads only the FIRST frame of a .gro file, even a "
+            "multi-frame one; convert it to .xtc (e.g. "
+            "mdtraj.load(gro, top=...).save_xtc(out)) and pass that instead."
+        )
+    raise SingleFrameTrajectoryError(
+        f"AA trajectory {paths} resolved to a single frame; bonded "
+        f"distributions need many frames.{hint} If one frame is intended, "
+        "pass allow_single_frame=True (CLI: --allow-single-frame)."
+    )
+
+
 def project_trajectory(
     aa_top: str | Path,
     aa_traj: str | Path | Sequence[str | Path],
@@ -152,6 +187,7 @@ def project_trajectory(
     out_traj: str | Path,
     out_struct: str | Path,
     frame_stride: int = 1,
+    allow_single_frame: bool = False,
 ) -> ProjectionResult:
     """Project an AA trajectory through ``mapping`` into a CG trajectory.
 
@@ -162,13 +198,29 @@ def project_trajectory(
         masses for correct mass-weighted COM.
     aa_traj : path | list of paths
         AA trajectory (``.xtc``, ``.trr``, ``.dcd``, ...). A list is chained in
-        the given order, so the caller is responsible for time ordering.
+        the given order, so the caller is responsible for time ordering. Do not
+        pass a multi-frame ``.gro``: MDAnalysis reads only its first frame.
     mapping : dict | path
         Mapping in the autoMartiniAgent schema. If a path, it is read first.
     out_traj : path
         Destination CG ``.xtc`` (extension drives the writer).
     out_struct : path
         Destination single-frame CG ``.gro`` (written from frame 0).
+    frame_stride : int
+        Keep every Nth AA frame (default 1 = all).
+    allow_single_frame : bool
+        Permit an AA trajectory that resolves to a single frame. Off by
+        default: bonded distributions need many frames, and MDAnalysis reads
+        only the *first* frame of a multi-frame ``.gro`` without any warning,
+        so a one-frame trajectory almost always means the wrong file or
+        format was passed. Opt in for deliberate single-structure
+        projections (e.g. mapping sanity checks).
+
+    Raises
+    ------
+    SingleFrameTrajectoryError
+        If the AA trajectory has exactly one frame and ``allow_single_frame``
+        is False.
     """
     mapping_dict = (
         mapping if isinstance(mapping, dict) else load_mapping(mapping)
@@ -184,6 +236,7 @@ def project_trajectory(
         traj_arg = [str(p) for p in aa_traj]
 
     u = mda.Universe(str(aa_top), traj_arg)
+    _check_frame_count(u, traj_arg, allow_single_frame)
     bead_groups = _build_bead_groups(u, mapping_dict)
     _validate_mass_sums(bead_groups, mapping_dict)
 
@@ -249,6 +302,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="keep every Nth AA frame (default 1 = all). Use >1 for a fast, "
              "lower-resolution projection during the repair loop.",
     )
+    p.add_argument(
+        "--allow-single-frame", action="store_true",
+        help="accept an AA trajectory with only one frame (default: error, since "
+             "MDAnalysis silently reads just the first frame of a multi-frame .gro).",
+    )
     return p.parse_args(argv)
 
 
@@ -286,6 +344,7 @@ def main(argv: list[str] | None = None) -> None:
         out_traj=out_traj,
         out_struct=out_struct,
         frame_stride=args.frame_stride,
+        allow_single_frame=args.allow_single_frame,
     )
     print(
         f"projected {result.n_frames} frame(s) of {traj_label} "

@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from agent.project import (
+    SingleFrameTrajectoryError,
     _bead_com,
     _build_bead_groups,
     _build_cg_universe,
@@ -48,6 +49,7 @@ def projected(tmp_path_factory) -> dict:
         mapping=MAPPING,
         out_traj=out_traj,
         out_struct=out_struct,
+        allow_single_frame=True,  # deliberate single-structure smoke test
     )
     return {"result": result, "traj": out_traj, "struct": out_struct}
 
@@ -157,3 +159,72 @@ def test_projected_positions_match_python_com(projected, mapping):
         dx, dy, dz = got[i] - np.array([gx, gy, gz])
         d = math.sqrt(dx * dx + dy * dy + dz * dz)
         assert d < 1e-3, f"bead {i + 1} drift {d:.4f} nm exceeds tolerance"
+
+
+# --- single-frame guard ----------------------------------------------------
+
+NEW_POLYMERS = ["pp", "pla", "ps", "pvp", "pmma"]
+
+
+def test_single_frame_trajectory_rejected_by_default(tmp_path):
+    """A one-frame AA trajectory must fail loudly, not silently project one
+    snapshot into the bonded distributions."""
+    with pytest.raises(SingleFrameTrajectoryError, match="single frame"):
+        project_trajectory(
+            aa_top=AA_TPR,
+            aa_traj=AA_GRO,
+            mapping=MAPPING,
+            out_traj=tmp_path / "cg.xtc",
+            out_struct=tmp_path / "cg.gro",
+        )
+    assert not (tmp_path / "cg.xtc").exists()
+    assert not (tmp_path / "cg.gro").exists()
+
+
+def test_single_frame_cli_flag(tmp_path):
+    from agent.project import main
+
+    args = [
+        "--aa-top", str(AA_TPR), "--aa-traj", str(AA_GRO),
+        "--mapping", str(MAPPING), "--out-dir", str(tmp_path),
+    ]
+    with pytest.raises(SingleFrameTrajectoryError):
+        main(args)
+    main(args + ["--allow-single-frame"])
+    assert (tmp_path / "PEO20_cg.xtc").exists()
+
+
+def test_multiframe_gro_is_read_as_one_frame_and_rejected(tmp_path):
+    """Regression for the test-set trajectories: MDAnalysis reads only frame 0
+    of the 2000-frame ``pp_no_water_1-200ns.gro``. The guard must catch it and
+    point at the .gro → .xtc fix."""
+    top = REPO / "reference/pp/pp_no_water.gro"
+    gro_traj = REPO / "reference/pp/pp_no_water_1-200ns.gro"
+    if not gro_traj.exists():
+        pytest.skip("multi-frame .gro trajectory not present")
+    assert mda.Universe(str(top), str(gro_traj)).trajectory.n_frames == 1
+    pp_mapping = {
+        "molecule": "PP",
+        "beads": [
+            {"bead_id": 1, "bead_name": "B1", "bead_type": "C1",
+             "cg_mass": 42.0, "atom_indices": [1, 2, 3]},
+        ],
+    }
+    with pytest.raises(SingleFrameTrajectoryError, match=r"\.xtc"):
+        project_trajectory(
+            aa_top=top, aa_traj=gro_traj, mapping=pp_mapping,
+            out_traj=tmp_path / "cg.xtc", out_struct=tmp_path / "cg.gro",
+        )
+
+
+@pytest.mark.parametrize("poly", NEW_POLYMERS)
+def test_new_polymer_xtc_trajectories_have_all_frames(poly):
+    """The committed .xtc conversions must expose all 2000 frames (100 ps
+    spacing, 100 ps → 200 ns) to MDAnalysis."""
+    top = REPO / f"reference/{poly}/{poly}_no_water.gro"
+    xtc = REPO / f"reference/{poly}/{poly}_no_water_1-200ns.xtc"
+    u = mda.Universe(str(top), str(xtc))
+    assert u.trajectory.n_frames == 2000
+    assert u.trajectory[0].time == pytest.approx(100.0)
+    assert u.trajectory[-1].time == pytest.approx(200000.0)
+    assert u.trajectory.dt == pytest.approx(100.0)
