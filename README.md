@@ -144,6 +144,46 @@ itp, before/after PDFs and a provenance log land in `derived/PSBMA20/repair/`.
 (The *unconstrained* optimum reaches −19 % but needs a 5-heavy bead — the
 Gaussianity-vs-Martini-sizing tension a rule checker will arbitrate.)
 
+### Choosing the LLM (any OpenAI-compatible endpoint)
+
+The LLM policy speaks the OpenAI chat/tool-calling protocol, so `agent.loop`,
+`agent.validate recover` and `agent.ablation` run against OpenRouter (the default,
+needs `$OPENROUTER_API_KEY`), OpenAI, or a self-hosted vLLM / LiteLLM / SGLang
+server. The endpoint must support **tool calling**.
+
+Keep your endpoint settings in a JSON file (copy
+[`examples/llm_config.example.json`](examples/llm_config.example.json); files named
+`llm_config*.json` are git-ignored so internal hostnames stay out of the repo) and
+pass it with `--llm-config`, or set `AUTOMARTINI_LLM_CONFIG` once:
+
+```sh
+export AUTOMARTINI_LLM_CONFIG=~/llm_config.json
+python -m agent.loop --mapping ... --itp ... --aa-top ... --aa-traj ...
+```
+
+| key / flag | meaning |
+|---|---|
+| `model` / `--model` | model id on that server |
+| `base_url` / `--base-url` | e.g. `http://host:8000/v1` (default `$OPENAI_BASE_URL`, else OpenRouter) |
+| `api_key_env` / `--api-key-env` | env var holding the key; falls back to `$OPENAI_API_KEY`; self-hosted endpoints may be keyless |
+| `tool_choice` / `--tool-choice` | `auto` (default) or `required` — forces a tool call every turn (`submit` is a tool, so the agent can still stop) |
+| `extra_body` / `--extra-body` | JSON merged into every request, for server-specific options |
+| `--no-thinking` | shortcut for `extra_body.chat_template_kwargs.enable_thinking = false` |
+| `max_tokens`, `timeout`, `temperature`, `max_retries` | per-reply token cap, seconds per request (default 600 — shared clusters can queue for minutes), sampling temperature, re-asks when a reply has no tool call |
+
+Precedence: built-in default < the command's default < config file < CLI flag.
+
+**Reasoning models on vLLM.** Some reasoning models think until they hit
+`max_tokens` on this task and never call a tool (`finish_reason: length`); the
+policy re-asks, then stops the run with that reason in the log. If you see this,
+use `"tool_choice": "required"` plus `--no-thinking` — with thinking off, vLLM
+constrains the reply to a valid tool call. The model's rationale still lands in
+each edit's `thought` field.
+
+Every loop trajectory records the policy it ran with (`policy` in
+`trajectory.json`: model, endpoint, tool_choice, extra_body — never the key), so
+results from different models stay attributable.
+
 Run the tests:
 
 ```sh

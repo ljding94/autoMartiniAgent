@@ -40,3 +40,7 @@ derived/*/loop/
 derived/*/repair/*/
 derived/*/validate/
 derived/*/ablation/
+
+# Personal LLM endpoint configs (may name internal hosts) — copy examples/llm_config.example.json
+llm_config*.json
+!examples/llm_config.example.json
