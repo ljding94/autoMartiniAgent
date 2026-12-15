@@ -100,3 +100,48 @@ def test_run_rank_shape(state):
     n_named = len(validate.NAMED_PERTURBATIONS_PSBMA)
     assert len(res.rows) == n_named + 2 * 2          # named + severities×seeds
     assert all(r.delta == pytest.approx(r.objective - res.baseline) for r in res.rows)
+
+
+# ---------- rule-valid swap scrambles ----------
+
+def _heavy_counts(st):
+    return [b["heavy_atom_count"] for b in st.beads]
+
+
+@pytest.mark.parametrize("n", [1, 2, 4, 8])
+def test_swap_scramble_keeps_sizes_and_rules(state, ref, n):
+    s = validate.swap_scramble(state, n, seed=n, ref_positions=ref)
+    assert _heavy_counts(s) == _heavy_counts(state)          # every bead keeps its size
+    assert loop.default_rule_check(s) == []                  # sizes, charge, functional groups
+    assert validate._partition(s) != validate._partition(state)
+    assert _atoms(s) == _atoms(state)
+
+
+def test_swap_scramble_is_deterministic(state, ref):
+    a = validate.swap_scramble(state, 4, seed=5, ref_positions=ref)
+    b = validate.swap_scramble(state, 4, seed=5, ref_positions=ref)
+    assert validate._partition(a) == validate._partition(b)
+
+
+def test_swap_scramble_works_on_two_atom_beads(ref):
+    # PS: every bead has 2 heavy atoms, so any single-atom move breaks the floor
+    d = REPO / "reference/ps"
+    ps = repair.load_state(d / "PS20_mapping.json", d / "PS20.itp")
+    s = validate.swap_scramble(ps, 3, seed=0, ref_positions=repair.load_ref_positions(d / "ps_no_water.gro"))
+    assert _heavy_counts(s) == _heavy_counts(ps)
+    assert loop.default_rule_check(s) == []
+    assert validate._partition(s) != validate._partition(ps)
+
+
+def test_run_rank_records_validity(state):
+    def fake(st):
+        obj = sum(len(st.bead(6 * m + 1)["atom_indices"]) for m in range(20))
+        return SimpleNamespace(objective=float(obj), breakdown=SimpleNamespace(terms=[]))
+
+    res = validate.run_rank(state, fake, severities=(1, 2), seeds=(0,), scramble_mode="swap")
+    named = {r.label: r.valid for r in res.rows if r.severity is None}
+    assert named["split_sulfonate"] is False and named["split_ammonium"] is False
+    swaps = [r for r in res.rows if r.severity is not None]
+    assert [r.label for r in swaps] == ["swap×1", "swap×2"] and all(r.valid for r in swaps)
+    with pytest.raises(ValueError):
+        validate.run_rank(state, fake, severities=(1,), seeds=(0,), scramble_mode="shuffle")
