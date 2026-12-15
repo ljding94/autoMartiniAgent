@@ -30,7 +30,9 @@ Hydrogens follow their heavy atom by CHARMM name (H41 → C4); any H without a
 match (chain-end caps) goes to the nearest heavy atom in the reference frame.
 
 Outputs (per polymer, next to its AA data):
-    reference/<poly>/<NAME>20_mapping.json   canonical, atom-index keyed (1-based)
+    reference/<poly>/<NAME>20_mapping.json   canonical, atom-index keyed (1-based),
+                                             with the AA heavy-atom bonds inferred
+                                             from the trajectory (connected-bead rule)
     reference/<poly>/<NAME>20.itp            Polyply bonded terms, tiled; PS ring
                                              written as its FLEXIBLE bonds so the
                                              scorer sees them
@@ -185,11 +187,16 @@ def build(key: str) -> tuple[dict, str]:
 
 
 def main(argv: list[str]) -> None:
+    sys.path.insert(0, str(REPO))
+    from scripts.add_heavy_atom_bonds import add_bonds
+
     for key in argv or list(POLYMERS):
         mapping, itp = build(key)
         out = REPO / f"reference/{key}"
         name = POLYMERS[key]["name"]
         (out / f"{name}_mapping.json").write_text(json.dumps(mapping, indent=2) + "\n")
+        add_bonds(out / f"{name}_mapping.json", out / f"{key}_no_water.gro",
+                  out / f"{key}_no_water_1-200ns.xtc")
         (out / f"{name}.itp").write_text(itp)
         per = {}
         for b in mapping["beads"]:

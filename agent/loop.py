@@ -166,7 +166,9 @@ def default_rule_check(state: _repair.MappingState) -> list[str]:
     """The loop's hard constraint = the error-severity subset of the full Martini
     rule checker (``agent.rules``): a bead over 4 or under 2 heavy atoms, an empty
     bead, a charged non-Q-type bead, or a split functional group (for molecules with
-    a functional-group table — PSBMA's sulfonate and ammonium). Relabel-fixable
+    a functional-group table — PSBMA's sulfonate and ammonium), or a bead whose heavy
+    atoms are not bonded into one fragment (when the mapping stores its heavy-atom
+    bonds, ``agent.rules.HEAVY_BONDS_KEY``). Relabel-fixable
     *sizing* warnings (heavy count vs size-class prefix) are intentionally NOT hard
     constraints — they must not block a size-changing repair like PSBMA's W2 (which
     leaves a 3-heavy T-bead that a relabel, not an atom move, fixes).
@@ -179,11 +181,12 @@ def default_rule_check(state: _repair.MappingState) -> list[str]:
 
 
 def structural_rule_check(state: _repair.MappingState) -> list[str]:
-    """``default_rule_check`` without functional-group integrity: bead size and
-    charge only. For the ablation arms that test whether a search stays chemically
-    valid *without* being told the functional-group rule (RESULTS.md, R4)."""
+    """``default_rule_check`` without functional-group integrity or bead
+    connectivity: bead size and charge only. For the ablation arms that test whether
+    a search stays chemically valid *without* being told those rules (RESULTS.md,
+    R4); it also keeps R4's greedy baselines as they were run."""
     from agent.rules import hard_violations
-    return hard_violations(state)
+    return hard_violations(state, connectivity=False)
 
 
 # ---------- atom connectivity (optional extra observation) ----------
@@ -193,9 +196,41 @@ _LONG_BOND_ELEMENTS = {"S", "P", "CL", "BR"}
 
 def _bond_cutoff_nm(name_a: str, name_b: str) -> float:
     """Heavy-atom bond cutoff: 0.17 nm (C/N/O bonds are <= ~0.155 nm, 1-3 contacts
-    >= ~0.24 nm), widened to 0.19 nm when S/P/Cl/Br is involved (C-S ~0.18 nm)."""
+    >= ~0.24 nm), widened to 0.19 nm when S/P/Cl is involved (C-S ~0.18 nm) and
+    0.21 nm for Br (PSBMA's C-Br terminator is 0.198 nm, next contact 0.28 nm)."""
     els = {_repair._element_of(name_a), _repair._element_of(name_b)}
+    if "BR" in els:
+        return 0.21
     return 0.19 if els & _LONG_BOND_ELEMENTS else 0.17
+
+
+def infer_heavy_atom_bonds(
+    aa_top: str | Path,
+    aa_traj: str | Path | list,
+    *,
+    n_frames: int = 200,
+) -> list[tuple[int, int]]:
+    """Every heavy-atom bond of the AA system, as sorted 1-based index pairs.
+
+    Same rule as ``infer_atom_bonds`` (median distance over ~``n_frames`` evenly
+    spaced frames, element-aware cutoff), over the whole chain. Stored in a mapping
+    JSON under ``agent.rules.HEAVY_BONDS_KEY`` it lets the rule checker require
+    connected beads without the trajectory (``scripts/add_heavy_atom_bonds.py``).
+    """
+    import MDAnalysis as mda
+    import numpy as np
+    from MDAnalysis.lib.distances import distance_array
+
+    traj = [str(p) for p in aa_traj] if isinstance(aa_traj, (list, tuple)) else str(aa_traj)
+    u = mda.Universe(str(aa_top), traj)
+    heavy = u.atoms[[_repair._element_of(a.name) != "H" for a in u.atoms]]
+    step = max(1, len(u.trajectory) // max(1, n_frames))
+    med = np.median(np.asarray([distance_array(heavy.positions, heavy.positions, box=ts.dimensions)
+                                for ts in u.trajectory[::step]]), axis=0) / 10.0   # Å -> nm
+    names = [a.name for a in heavy]
+    idx = [int(a.index) + 1 for a in heavy]
+    return [(idx[i], idx[j]) for i in range(len(heavy)) for j in range(i + 1, len(heavy))
+            if med[i, j] < _bond_cutoff_nm(names[i], names[j])]
 
 
 def format_atom_bonds(
@@ -377,7 +412,8 @@ Consider every bonded boundary, including the aliphatic linker/tail beads, not j
 the polar groups.
 
 Hard constraints (Martini): every bead holds 2 to 4 heavy atoms (a 1-heavy-atom \
-bead is not a Martini bead, even if it scores well); do not split a \
+bead is not a Martini bead, even if it scores well); every bead's heavy atoms must \
+be bonded to each other as one connected fragment; do not split a \
 chemical functional group (ester, sulfonate, ammonium) across beads. Rule-breaking \
 edits are rejected and returned to you — fix and retry.
 

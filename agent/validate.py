@@ -170,9 +170,59 @@ def swap_scramble(state: _repair.MappingState, n_swaps: int, seed: int,
     return cur
 
 
+def valid_neighbours(state: _repair.MappingState, max_moves: int = 2, *,
+                     ref_positions=None, rule_check=None) -> list[tuple[str, int, list[dict], _repair.MappingState]]:
+    """Every distinct mapping reachable from ``state`` by 1..``max_moves`` tiled
+    single-heavy-atom moves between bonded roles that passes ``rule_check`` (default:
+    the loop's hard rules — size, charge, functional groups, connected beads).
+
+    Intermediate mappings may break the rules (PSBMA's W2 passes through a 5-heavy
+    bead); only the end point is checked. Returns ``(label, n_moves, ops, state)``
+    with labels like ``"C6 4→3 + C9 5→4"``, in discovery order. This replaces random
+    damage for rank: around a good mapping the valid, connected alternatives are few,
+    and random swaps almost never produce one (RESULTS.md, R2 update).
+    """
+    check = rule_check or _loop.default_rule_check
+    n_mon, bpm = _loop._beads_per_monomer(state)
+    adj = _bonded_role_adjacency(state, bpm)
+    mid = (n_mon // 2) * bpm            # read atom names from a mid-chain monomer (no end caps)
+
+    def moves(st):
+        for r in range(1, bpm + 1):
+            bead = st.bead(mid + r)
+            for i, nm in zip(bead["atom_indices"], bead["atom_names"]):
+                if i not in st.heavy_atoms:
+                    continue
+                for t in sorted(adj.get(r, ())):
+                    yield {"op": "reassign", "atom_names": [nm], "from_role": r, "to_role": t}
+
+    seen = {_partition(state)}
+    frontier: list[tuple[_repair.MappingState, list[dict]]] = [(state, [])]
+    out = []
+    for _depth in range(max_moves):
+        nxt = []
+        for st, done_ops in frontier:
+            for op in moves(st):
+                try:
+                    cand = _loop.apply_ops(st, [op], ref_positions=ref_positions)
+                except Exception:
+                    continue
+                key = _partition(cand)
+                if key in seen:
+                    continue
+                seen.add(key)
+                ops = done_ops + [op]
+                nxt.append((cand, ops))
+                if not check(cand):
+                    label = " + ".join(f"{o['atom_names'][0]} {o['from_role']}→{o['to_role']}" for o in ops)
+                    out.append((label, len(ops), ops, cand))
+        frontier = nxt
+    return out
+
+
 # ---------- rank experiment ----------
 
-SCRAMBLE_MODES = ("swap", "reassign")
+SCRAMBLE_MODES = ("enumerate", "swap", "reassign")
 
 
 @dataclass
@@ -200,12 +250,15 @@ def run_rank(
     named: dict[str, list[dict]] | None = NAMED_PERTURBATIONS_PSBMA,
     scramble_mode: str = "reassign",
     rule_check=None,
+    max_moves: int = 2,
 ) -> RankResult:
     """Score the baseline, each named perturbation, and a random-scramble ladder.
 
-    ``scramble_mode="swap"`` builds the ladder from rule-valid atom swaps
-    (``swap_scramble``); ``"reassign"`` (the original, used for R2) from single-atom
-    moves (``scramble``). Every row records whether it passes ``rule_check``
+    ``scramble_mode="enumerate"`` scores every rule-valid neighbour within
+    ``max_moves`` atom moves (``valid_neighbours``; ``severity`` = number of moves,
+    ``severities``/``seeds`` unused); ``"swap"`` builds the ladder from rule-valid
+    atom swaps (``swap_scramble``); ``"reassign"`` (the original, used for R2) from
+    single-atom moves (``scramble``). Every row records whether it passes ``rule_check``
     (default: the loop's hard rules), so invalid damages can be set apart.
     """
     if scramble_mode not in SCRAMBLE_MODES:
@@ -217,11 +270,17 @@ def run_rank(
         s = _loop.apply_ops(state, ops, ref_positions=ref_positions)
         obj = float(evaluate_fn(s).objective)
         rows.append(RankRow(label, None, obj, obj - base, not check(s)))
-    damage = swap_scramble if scramble_mode == "swap" else scramble
+    if scramble_mode == "enumerate":
+        for label, n, _ops, s in valid_neighbours(state, max_moves, ref_positions=ref_positions,
+                                                  rule_check=check):
+            obj = float(evaluate_fn(s).objective)
+            rows.append(RankRow(label, n, obj, obj - base, True))
+        return RankResult(baseline=base, rows=rows)
     word = "swap" if scramble_mode == "swap" else "scramble"
     for sev in severities:
         for seed in seeds:
-            s = damage(state, sev, seed, ref_positions=ref_positions)
+            s = (swap_scramble(state, sev, seed, ref_positions=ref_positions, rule_check=check)
+                 if scramble_mode == "swap" else scramble(state, sev, seed, ref_positions=ref_positions))
             obj = float(evaluate_fn(s).objective)
             rows.append(RankRow(f"{word}×{sev}", sev, obj, obj - base, not check(s)))
     return RankResult(baseline=base, rows=rows)
@@ -237,6 +296,8 @@ def plot_rank(result: RankResult, out_path: str | Path,
 
     # left: scramble ladder (objective vs # random moves), mean +/- range, valid rows only
     swaps = any(r.label.startswith("swap") for r in result.rows)
+    enum = any(r.severity is not None and not r.label.startswith(("swap", "scramble"))
+               for r in result.rows)
     xs, means, los, his = [], [], [], []
     for sev in severities:
         objs = [r.objective for r in result.rows if r.severity == sev and r.valid is not False]
@@ -248,9 +309,11 @@ def plot_rank(result: RankResult, out_path: str | Path,
                 label=f"good mapping = {result.baseline:.4f}")
     if xs:
         ax1.fill_between(xs, los, his, color="tab:red", alpha=0.15)
-        ax1.plot(xs, means, "o-", color="tab:red",
-                 label=f"random {'swaps' if swaps else 'scramble'}, rule-valid (mean, range)")
-    ax1.set_xlabel(f"perturbation severity (# random atom {'swaps' if swaps else 'moves'})")
+        what = ("all rule-valid neighbours" if enum else
+                f"random {'swaps' if swaps else 'scramble'}, rule-valid")
+        ax1.plot(xs, means, "o-", color="tab:red", label=f"{what} (mean, range)")
+    ax1.set_xlabel("atom moves from the good mapping" if enum else
+                   f"perturbation severity (# random atom {'swaps' if swaps else 'moves'})")
     ax1.set_ylabel("Gaussianity error  (mean 1 − R²)")
     ax1.set_title("Objective degrades with scrambling")
     ax1.legend(fontsize=8, frameon=False)
@@ -406,7 +469,7 @@ def _cmd_rank(args) -> None:
     ref = _repair.load_ref_positions(args.cg_struct) if args.cg_struct else None
     evaluate_fn, mol = _evaluate_fn(args, state)
     result = run_rank(state, evaluate_fn, ref_positions=ref, named=named_perturbations_for(state),
-                      scramble_mode=args.scramble)
+                      scramble_mode=args.scramble, max_moves=args.max_moves)
 
     out_dir = Path(args.out_dir or f"derived/{mol}")
     print(f"rank validation for {mol}  (baseline objective = {result.baseline:.4f}, "
@@ -478,9 +541,12 @@ def main(argv: list[str] | None = None) -> None:
 
     rank = sub.add_parser("rank", help="perturb a good mapping, show the objective degrades")
     _add_common(rank)
-    rank.add_argument("--scramble", choices=list(SCRAMBLE_MODES), default="swap",
-                      help="random damages: swap (default; rule-valid atom swaps that keep bead "
-                           "sizes) or reassign (single-atom moves, as in RESULTS R2)")
+    rank.add_argument("--scramble", choices=list(SCRAMBLE_MODES), default="enumerate",
+                      help="damages: enumerate (default; every rule-valid mapping within "
+                           "--max-moves atom moves), swap (random rule-valid atom swaps) or "
+                           "reassign (random single-atom moves, as in RESULTS R2)")
+    rank.add_argument("--max-moves", type=int, default=2,
+                      help="with --scramble enumerate: how many atom moves away to look")
     rank.set_defaults(func=_cmd_rank)
 
     recover = sub.add_parser("recover", help="degrade a good mapping, run the loop, show it climbs back")

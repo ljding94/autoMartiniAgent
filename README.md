@@ -44,10 +44,10 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 | **#4 Loop** | **Repair evaluator** — project → score → scalar **Gaussianity objective** `mean(1−R²)` over all bonds + all bonded angles (target-free); content-hash cached, `frame_stride` for fast interactive eval. Driver mode is **LLM-in-the-loop**: the agent reads the report, proposes an edit, re-evaluates | `agent/evaluate.py` |
 | **#3 Evaluation** | **Martini rule checker** — 2 to 4 heavy atoms per bead, charge only on Q-type beads, R/S/T size-class labels, bead-count plausibility, functional-group integrity (PSBMA sulfonate/ammonium); its error subset is the loop's hard constraint | `agent/rules.py` |
 | **#4 Loop** | **Autonomous loop** (SWE-agent style) — the LLM proposes edits as tool calls, the loop scores them, keeps the best valid mapping, feeds rule rejections back, and stops on budget, plateau or `submit`; best-of-N restarts; full trajectory log. Works with any OpenAI-compatible LLM endpoint | `agent/loop.py` |
-| **#4 Loop** | **Validation** — `rank` (perturb a good mapping, check the objective degrades) and `recover` (damage it, let the loop climb back) | `agent/validate.py` |
+| **#4 Loop** | **Validation** — `rank` (score every rule-valid mapping a few atom moves from a good one, and named damages, against it) and `recover` (damage it, let the loop climb back) | `agent/validate.py` |
 | **#4 Loop** | **Ablation** — greedy (objective-only vs. chemistry-constrained) vs. the LLM agent on the same action space | `agent/ablation.py` |
 | results | findings log for the paper (R1–R5) and its rendered notebook | `RESULTS.md`, `result_note.html` |
-| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping (101 tests) | `tests/` |
+| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping, connected beads, neighbour enumeration (113 tests) | `tests/` |
 
 What's **not** built yet: the molecule classifier and cold-start backend
 dispatcher (#2), mappings for PP, PLA and PVP (no library model; they need a cold start), generic
@@ -160,9 +160,11 @@ The rule checker (`agent/rules.py`) keeps every bead at **2 to 4 heavy atoms**.
 The floor matters as much as the cap: the objective also rewards splitting into
 one-atom beads, which some LLMs did until the rule was stated (RESULTS.md, R5).
 The loop also rejects any edit that splits a functional group across beads (for
-PSBMA: the sulfonate and the ammonium core), which one local model did when the
-rule was only stated in the prompt. Other molecules have no functional-group table
-yet.
+PSBMA: the sulfonate and the ammonium core; for PMMA: the ester), which one local
+model did when the rule was only stated in the prompt, and any bead whose heavy
+atoms are not bonded into one fragment. That check uses the heavy-atom bonds stored
+in the mapping JSON (`scripts/add_heavy_atom_bonds.py`). Other molecules have no
+functional-group table yet.
 
 Run the autonomous loop (the LLM proposes the edits; see the next section for
 choosing a model):
@@ -324,6 +326,7 @@ autoMartiniAgent/
 │   ├── check_peo20_mapping.py  # single-frame mapping sanity check
 │   ├── build_psbma20_mapping.py, build_psbma20_itp.py  # PSBMA-20 mapping + topology
 │   ├── build_library_polymer_mapping.py               # PMMA-20 + PS-20 mapping + topology from Polyply's library
+│   ├── add_heavy_atom_bonds.py                        # store AA heavy-atom bonds in a mapping (connected-bead rule)
 │   └── build_result_note.py, build_progress_html.py    # render RESULTS.md / PROGRESS.md to HTML
 ├── examples/                   # scripted W2 repair + LLM endpoint config template
 ├── docs/TEST_SET.md            # 8-polymer benchmark spec

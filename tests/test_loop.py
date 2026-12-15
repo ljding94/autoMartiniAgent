@@ -159,7 +159,8 @@ def test_run_loop_restarts_keeps_best(state):
 
 def test_run_loop_plateau_stops(state):
     # constant objective → every valid step is non-improving → plateau after K
-    op = {"op": "reassign", "atom_names": ["C2"], "from_role": 1, "to_role": 2}
+    # (C6 4→3 is a rule-valid move: beads stay 2-4 heavy, connected, groups whole)
+    op = {"op": "reassign", "atom_names": ["C6"], "from_role": 4, "to_role": 3}
     policy = loop.ScriptedPolicy([loop.Action(ops=[op]) for _ in range(6)])
     _, result = loop.run_loop(state, policy, _fake_eval(lambda st: 1.0),
                               max_iters=20, plateau_k=3)
@@ -168,7 +169,7 @@ def test_run_loop_plateau_stops(state):
 
 
 def test_run_loop_budget_stops(state):
-    op = {"op": "reassign", "atom_names": ["C2"], "from_role": 1, "to_role": 2}
+    op = {"op": "reassign", "atom_names": ["C6"], "from_role": 4, "to_role": 3}
     policy = loop.ScriptedPolicy([loop.Action(ops=[op]) for _ in range(10)])
     _, result = loop.run_loop(state, policy, _fake_eval(lambda st: 1.0),
                               max_iters=2, plateau_k=99)

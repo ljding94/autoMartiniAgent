@@ -6,8 +6,10 @@ Two severities:
   - **error** — a mapping that cannot be a valid Martini model: a bead with > 4
     heavy atoms (bigger than a regular bead), a bead with 1 heavy atom (smaller
     than a tiny bead, Martini 3's smallest at 2:1), an empty bead, a charged
-    bead that is not a Q-type, or a functional group split across beads (when the
-    molecule has a functional-group table, see ``functional_groups_for``). These
+    bead that is not a Q-type, a functional group split across beads (when the
+    molecule has a functional-group table, see ``functional_groups_for``), or a
+    bead whose heavy atoms are not bonded into one fragment (when the mapping
+    stores its heavy-atom bonds under ``HEAVY_BONDS_KEY``). These
     are the loop's *hard constraints* (``agent.loop.default_rule_check``).
   - **warn** — fixable by re-labelling, not by moving atoms: a bead whose heavy
     count does not match its size-class prefix (T=2 / S=3 / regular=4), a Q-type
@@ -35,6 +37,11 @@ from agent import repair as _repair
 
 _EXPECTED_HEAVY = {"T": 2, "S": 3, "R": 4}
 MIN_HEAVY_PER_BEAD = 2   # Martini 3's smallest (tiny) bead maps 2 heavy atoms
+
+# Mapping-JSON key holding the AA heavy-atom bonds as 1-based index pairs, written
+# by scripts/add_heavy_atom_bonds.py (inferred from the trajectory). Present → every
+# bead must be one connected fragment; absent → connectivity is not checked.
+HEAVY_BONDS_KEY = "heavy_atom_bonds"
 
 # Functional groups that must NOT be split across beads, by AA atom NAME (checked
 # per monomer). For PSBMA the unambiguous cases are the two charged groups — the
@@ -118,16 +125,57 @@ def fg_violations(
     return out
 
 
+def connectivity_violations(state: _repair.MappingState) -> list[Violation]:
+    """One error per bead whose heavy atoms do not form one bonded fragment, using
+    the AA heavy-atom bonds stored in the mapping (``HEAVY_BONDS_KEY``); none if the
+    mapping stores no bonds.
+
+    A Martini bead stands for a chemically connected group. Without this rule the
+    objective rewards beads of unbonded atoms: in rank, swaps that put PSBMA's C1,
+    C3 and ester O2 in one bead scored below the W2 repair (RESULTS.md, R2 update).
+    """
+    pairs = state.mapping.get(HEAVY_BONDS_KEY)
+    if not pairs:
+        return []
+    adj: dict[int, set[int]] = defaultdict(set)
+    for a, b in pairs:
+        adj[a].add(b)
+        adj[b].add(a)
+    out: list[Violation] = []
+    for b in state.beads:
+        heavy = {a for a in b["atom_indices"] if a in state.heavy_atoms}
+        if len(heavy) < 2:
+            continue
+        start = next(iter(heavy))
+        seen, stack = {start}, [start]
+        while stack:
+            for y in adj[stack.pop()]:
+                if y in heavy and y not in seen:
+                    seen.add(y)
+                    stack.append(y)
+        if seen != heavy:
+            names = sorted(state.atom_name[a] for a in heavy)
+            out.append(Violation("disconnected", "error",
+                                 f"bead {b['bead_id']} ({b['bead_type']}) atoms {', '.join(names)} "
+                                 f"are not bonded into one fragment", b["bead_id"]))
+    return out
+
+
 def check_rules(
     state: _repair.MappingState,
     functional_groups: dict[str, set[str]] | None = None,
+    *,
+    connectivity: bool = True,
 ) -> list[Violation]:
     """All Martini-rule violations in ``state`` (errors first, then warnings).
 
     Pass ``functional_groups`` (name → AA atom-name set, per monomer) to also
-    enforce functional-group integrity.
+    enforce functional-group integrity. Bead connectivity is checked when the
+    mapping stores its heavy-atom bonds, unless ``connectivity=False``.
     """
     v: list[Violation] = list(fg_violations(state, functional_groups))
+    if connectivity:
+        v += connectivity_violations(state)
     total_heavy = 0
     for b in state.beads:
         bid, btype, n = b["bead_id"], b["bead_type"], b["heavy_atom_count"]
@@ -180,11 +228,14 @@ def check_rules(
 def hard_violations(
     state: _repair.MappingState,
     functional_groups: dict[str, set[str]] | None = None,
+    *,
+    connectivity: bool = True,
 ) -> list[str]:
     """Error-severity messages only — the loop's hard constraint (rejects edits that
     make an unphysical mapping, while leaving relabel-fixable sizing to the agent).
     Pass ``functional_groups`` to also forbid splitting them."""
-    return [x.message for x in check_rules(state, functional_groups) if x.severity == "error"]
+    return [x.message for x in check_rules(state, functional_groups, connectivity=connectivity)
+            if x.severity == "error"]
 
 
 def relabel_to_fit(state: _repair.MappingState) -> _repair.MappingState:

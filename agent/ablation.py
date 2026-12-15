@@ -90,7 +90,7 @@ def greedy_search(state, evaluate_fn, *, ref_positions=None, rule_check=None,
     """Steepest-ascent single-move hill-climb under ``rule_check``: each step
     evaluate all rule-clean single-move candidates and take the best strictly-
     improving one; stop when none improves. Returns (SearchResult, best_state)."""
-    rc = rule_check or _loop.default_rule_check
+    rc = rule_check or _loop.structural_rule_check   # size + charge, as the R4 baselines ran
     best = state
     best_obj = float(evaluate_fn(state).objective)
     n_evals = 1
@@ -115,7 +115,7 @@ def random_search(state, evaluate_fn, *, ref_positions=None, rule_check=None,
                   budget=40, seed=0, target: float | None = None):
     """Random walk over single moves (keep-best) for a fixed evaluation budget.
     Returns (SearchResult, best_state)."""
-    rc = rule_check or _loop.default_rule_check
+    rc = rule_check or _loop.structural_rule_check   # size + charge, as the R4 baselines ran
     rng = random.Random(seed)
     cur = best = state
     best_obj = float(evaluate_fn(state).objective)

@@ -27,7 +27,8 @@ Approach
 
 Outputs
 -------
-- ``reference/PSBMA_20mer/PSBMA20_mapping.json`` — canonical, atom-index keyed
+- ``reference/PSBMA_20mer/PSBMA20_mapping.json`` — canonical, atom-index keyed (after
+  rebuilding, rerun ``scripts/add_heavy_atom_bonds.py`` to restore its heavy-atom bonds)
 - ``reference/PSBMA_20mer/PSBMA20.map``          — Martini-style human view
 """
 

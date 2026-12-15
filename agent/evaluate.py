@@ -115,8 +115,10 @@ def _resolve_traj(aa_traj: str | Path | Sequence[str | Path]) -> list[str]:
 
 def _state_hash(state: _repair.MappingState, frame_stride: int, traj: list[str],
                 group_by: str = "params") -> str:
+    from agent.rules import HEAVY_BONDS_KEY
     h = hashlib.sha1()
-    h.update(json.dumps(state.mapping, sort_keys=True).encode())
+    mapping = {k: v for k, v in state.mapping.items() if k != HEAVY_BONDS_KEY}  # rule data only
+    h.update(json.dumps(mapping, sort_keys=True).encode())
     bonds = sorted((b.key()[0], b.key()[1], b.b0, b.kb) for b in state.bonds)
     h.update(json.dumps(bonds).encode())
     h.update(str(frame_stride).encode())
