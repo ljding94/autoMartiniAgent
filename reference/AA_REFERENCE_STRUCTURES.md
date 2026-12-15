@@ -72,6 +72,10 @@ The DCD -> GROMACS converter (`dcd2gmx.py`) and its own README are on T9 at
 
 ## Notes for the mapping pipeline
 
+- **Mappings built so far: PMMA and PS** (`pmma/PMMA20_mapping.json`, `ps/PS20_mapping.json`
+  and their `.itp`s), from Polyply's Martini 3 library models by
+  `scripts/build_library_polymer_mapping.py`. PP, PLA and PVP have no library model.
+
 - **No velocities.** DCD stores coordinates only, so these files have 3 columns per
   atom, unlike `PSBMA_20mer/PSBMA_20mer_no_water.gro` which carries velocities.
 - **Real residues, not a single `LIG`.** Residues are numbered 1…20 with the

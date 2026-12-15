@@ -6,6 +6,14 @@ over all frames, fits a Gaussian per **term group** (bonds grouped by
 ``(b0, kb)``; angles by ``(theta0, ka)``), and emits a score report
 comparing each group's measured mean to the ``.itp`` target.
 
+``group_by="role"`` (CLI ``--group-by role``) additionally splits every group by
+topological role — each bead's position within its residue, plus the monomer
+offset between the beads — so chemically distinct terms that happen to share
+parameters or a bead-type pattern are fitted separately. Default ``"params"``
+keeps the original grouping (all results up to 2026-12-15 use it). Pooling broke
+the rank test for Polyply's PS: its two backbone–ring bonds share (b0, kb) but
+sit at 0.24 and 0.33 nm, so the pooled distribution is bimodal (RESULTS.md).
+
 Torsions are intentionally not scored — Martini polymer torsions are
 typically weak or non-Gaussian.
 
@@ -283,6 +291,7 @@ class ScoreReport:
     bond_terms: list[TermStats] = field(default_factory=list)
     angle_terms: list[TermStats] = field(default_factory=list)
     angle_coverage: list[AngleCoverage] = field(default_factory=list)
+    group_by: str = "params"
 
 
 def _drop_end_excluded(tuples, n_beads: int, end_exclude: int):
@@ -483,6 +492,72 @@ def _angle_coverage(topology: Topology) -> list[AngleCoverage]:
     ]
 
 
+GROUP_BY_CHOICES = ("params", "role")
+
+
+def _bead_roles(topology: Topology) -> dict[int, tuple[int, int]]:
+    """1-based bead index → (residue number, 1-based position within its residue)."""
+    roles: dict[int, tuple[int, int]] = {}
+    seen: dict[int | None, int] = {}
+    for a in sorted(topology.atoms, key=lambda a: a.idx):
+        seen[a.resnr] = seen.get(a.resnr, 0) + 1
+        roles[a.idx] = (a.resnr if a.resnr is not None else 0, seen[a.resnr])
+    return roles
+
+
+def _off(d: int) -> str:
+    return f"({d:+d})" if d else ""
+
+
+def _role_signature(members: tuple[int, ...], roles: dict[int, tuple[int, int]]) -> tuple:
+    """Direction-invariant role signature of a bond (i, j) or angle (i, j, k).
+
+    Residue offsets are taken relative to the first bead (bond) or the vertex
+    (angle), so ``r1-r1(+1)`` is the bond from a role-1 bead to the next monomer's
+    role-1 bead and ``r2-r1-r1(+1)`` an angle at a role-1 vertex.
+    """
+    res = {m: roles.get(m, (0, 0)) for m in members}
+    if len(members) == 2:
+        i, j = members
+        d = res[j][0] - res[i][0]
+        return min((res[i][1], res[j][1], d), (res[j][1], res[i][1], -d))
+    i, j, k = members
+    di, dk = res[i][0] - res[j][0], res[k][0] - res[j][0]
+    return min((res[i][1], di, res[j][1], res[k][1], dk), (res[k][1], dk, res[j][1], res[i][1], di))
+
+
+def _signature_label(sig: tuple) -> str:
+    if len(sig) == 3:
+        a, b, d = sig
+        return f"r{a}-r{b}{_off(d)}"
+    a, da, v, c, dc = sig
+    return f"r{a}{_off(da)}-r{v}-r{c}{_off(dc)}"
+
+
+def _apply_grouping(groups: list, topology: Topology, group_by: str) -> list:
+    """With ``group_by="role"``, split each (key, members, label, pattern, μ0, k)
+    group into one group per role signature; ``"params"`` returns it unchanged.
+    A group with a single signature keeps its label; split groups get the
+    signature appended, e.g. ``TC3-TC5 [r1-r4]`` and ``TC3-TC5 [r1-r4(-1)]``."""
+    if group_by == "params":
+        return groups
+    if group_by != "role":
+        raise ValueError(f"group_by must be one of {GROUP_BY_CHOICES}, got {group_by!r}")
+    roles = _bead_roles(topology)
+    out = []
+    for key, members, label, pattern, target_mu, target_k in groups:
+        by_sig: dict[tuple, list] = {}
+        for m in members:
+            by_sig.setdefault(_role_signature(tuple(m), roles), []).append(m)
+        if len(by_sig) == 1:
+            out.append((key, members, label, pattern, target_mu, target_k))
+            continue
+        for sig in sorted(by_sig):
+            out.append(((key, sig), by_sig[sig], f"{label} [{_signature_label(sig)}]",
+                        pattern, target_mu, target_k))
+    return out
+
+
 def score_mapping(
     *,
     itp: str | Path,
@@ -493,9 +568,11 @@ def score_mapping(
     bond_binwidth_nm: float = 0.001,
     angle_binwidth_deg: float = 1.0,
     all_bonded_angles: bool = False,
+    group_by: str = "params",
 ) -> ScoreReport:
     """Score a CG mapping by grouping bonded terms per (target μ, target k) and
     reporting per-group Gaussian-fit statistics vs the ``.itp`` target.
+    ``group_by="role"`` further splits each group by topological role (module doc).
 
     By default only angles the itp defines (and whose vertex is bonded to both
     arms) are scored. With ``all_bonded_angles=True`` the scorer instead measures
@@ -514,7 +591,8 @@ def score_mapping(
     n_frames = traj.n_frames
 
     bond_terms: list[TermStats] = []
-    for group_id, (_key, pairs_1, label, pattern, target_mu, target_k) in enumerate(_group_bonds(topology)):
+    bond_groups = _apply_grouping(_group_bonds(topology), topology, group_by)
+    for group_id, (_key, pairs_1, label, pattern, target_mu, target_k) in enumerate(bond_groups):
         pairs_0 = [(i - 1, j - 1) for (i, j) in pairs_1]
         kept = _drop_end_excluded(pairs_0, n_beads, end_exclude)
         if not kept:
@@ -534,6 +612,7 @@ def score_mapping(
         ))
 
     angle_groups = _all_bonded_angle_groups(topology) if all_bonded_angles else _group_angles(topology)
+    angle_groups = _apply_grouping(angle_groups, topology, group_by)
     angle_terms: list[TermStats] = []
     for group_id, (_key, trips_1, label, pattern, target_mu, target_k) in enumerate(angle_groups):
         trips_0 = [(i - 1, j - 1, k - 1) for (i, j, k) in trips_1]
@@ -562,6 +641,7 @@ def score_mapping(
         bond_terms=bond_terms,
         angle_terms=angle_terms,
         angle_coverage=_angle_coverage(topology),
+        group_by=group_by,
     )
 
 
@@ -586,6 +666,7 @@ def _plot_groups(
     lo: float,
     hi: float,
     all_bonded_angles: bool = False,
+    group_by: str = "params",
 ) -> None:
     """One PDF, one subplot per group, with measured + Gaussian fit + target.
 
@@ -608,7 +689,7 @@ def _plot_groups(
     n_beads = traj.n_atoms
 
     if kind == "bond":
-        groups = _group_bonds(topology)
+        groups = _apply_grouping(_group_bonds(topology), topology, group_by)
         get_indices = lambda ijk: [(i - 1, j - 1) for (i, j) in ijk]
         measure = lambda kept: md.compute_distances(traj, kept, opt=True).ravel()
         xlabel = "bond distance (nm)"
@@ -617,6 +698,7 @@ def _plot_groups(
         val_fmt = ".4f"
     elif kind == "angle":
         groups = _all_bonded_angle_groups(topology) if all_bonded_angles else _group_angles(topology)
+        groups = _apply_grouping(groups, topology, group_by)
         get_indices = lambda ijk: [(i - 1, j - 1, k - 1) for (i, j, k) in ijk]
         measure = lambda kept: (180.0 / np.pi) * md.compute_angles(traj, kept, opt=True).ravel()
         xlabel = "bond angle (deg)"
@@ -696,6 +778,7 @@ def write_plots(
             terms=report.bond_terms, kind="bond", out_path=path,
             end_exclude=report.end_exclude,
             binwidth=bond_binwidth_nm, lo=0.0, hi=0.8,
+            group_by=report.group_by,
         )
         written["bond"] = path
     if report.angle_terms:
@@ -706,6 +789,7 @@ def write_plots(
             end_exclude=report.end_exclude,
             binwidth=angle_binwidth_deg, lo=0.0, hi=180.0,
             all_bonded_angles=all_bonded_angles,
+            group_by=report.group_by,
         )
         written["angle"] = path
     return written
@@ -759,6 +843,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="measure EVERY consecutive-bond angle, including those the itp omits "
              "(Δ-vs-target only where the itp defines one)",
     )
+    p.add_argument("--group-by", choices=["params", "role"], default="params",
+        help="term grouping for the objective: params (default; bonds by (b0, kb), "
+             "angles by bead-type pattern) or role (also split by each bead's position "
+             "in its monomer and the monomer offset)")
     return p.parse_args(argv)
 
 
@@ -775,9 +863,11 @@ def main(argv: list[str] | None = None) -> None:
         molecule=molecule,
         end_exclude=args.end_exclude,
         all_bonded_angles=args.all_bonded_angles,
+        group_by=args.group_by,
     )
 
-    suffix = "_all_angles" if args.all_bonded_angles else ""
+    suffix = ("_all_angles" if args.all_bonded_angles else "") + \
+             ("_by_role" if args.group_by == "role" else "")
     json_path = out_dir / f"score_report{suffix}.json"
     write_json_report(report, json_path)
 

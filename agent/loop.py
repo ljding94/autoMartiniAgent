@@ -880,6 +880,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--scripted-ops", default=None,
                    help="JSON file: list of actions [{thought, ops:[...]}] for --policy scripted")
     p.add_argument("--frame-stride", type=int, default=25)
+    from agent.evaluate import add_group_by_arg
+    add_group_by_arg(p)
     p.add_argument("--max-iters", type=int, default=12)
     p.add_argument("--plateau-k", type=int, default=4)
     p.add_argument("--show-atom-bonds", action="store_true",
@@ -907,7 +909,7 @@ def main(argv: list[str] | None = None) -> None:
     def evaluate_fn(st):
         return evaluate_state(
             st, aa_top=args.aa_top, aa_traj=args.aa_traj, work_root=work_root,
-            molecule=mol, frame_stride=args.frame_stride,
+            molecule=mol, frame_stride=args.frame_stride, group_by=args.group_by,
         )
 
     def make_policy() -> Policy:

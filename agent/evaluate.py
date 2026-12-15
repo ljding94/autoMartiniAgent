@@ -113,13 +113,16 @@ def _resolve_traj(aa_traj: str | Path | Sequence[str | Path]) -> list[str]:
     return [str(p) for p in aa_traj]
 
 
-def _state_hash(state: _repair.MappingState, frame_stride: int, traj: list[str]) -> str:
+def _state_hash(state: _repair.MappingState, frame_stride: int, traj: list[str],
+                group_by: str = "params") -> str:
     h = hashlib.sha1()
     h.update(json.dumps(state.mapping, sort_keys=True).encode())
     bonds = sorted((b.key()[0], b.key()[1], b.b0, b.kb) for b in state.bonds)
     h.update(json.dumps(bonds).encode())
     h.update(str(frame_stride).encode())
     h.update("|".join(traj).encode())
+    if group_by != "params":          # keep pre-existing cache keys for the default
+        h.update(f"group_by={group_by}".encode())
     return h.hexdigest()[:12]
 
 
@@ -133,16 +136,18 @@ def evaluate_state(
     frame_stride: int = 1,
     make_plots: bool = False,
     use_cache: bool = True,
+    group_by: str = "params",
 ) -> EvalResult:
     """Project + score a MappingState and return its Gaussianity error.
 
     Artifacts (mapping.json, topo.itp, cg.xtc/gro, score_report.json, optional
     PDFs) land in ``work_root/<hash>/`` so distinct edits never clobber each other
-    and identical states are served from cache.
+    and identical states are served from cache. ``group_by`` selects the scorer's
+    term grouping (``agent.score``); it is part of the cache key.
     """
     traj = _resolve_traj(aa_traj)
     mol = molecule or state.mapping.get("molecule", "MOL")
-    tag = _state_hash(state, frame_stride, traj)
+    tag = _state_hash(state, frame_stride, traj, group_by)
     work_dir = Path(work_root) / tag
     work_dir.mkdir(parents=True, exist_ok=True)
 
@@ -169,6 +174,7 @@ def evaluate_state(
             cg_traj=cg_xtc,
             molecule=mol,
             all_bonded_angles=True,
+            group_by=group_by,
         )
         report_path.write_text(json.dumps(asdict(report), indent=2))
 
@@ -204,12 +210,14 @@ def evaluate_paths(
     frame_stride: int = 1,
     make_plots: bool = False,
     atom_masses: dict[int, float] | None = None,
+    group_by: str = "params",
 ) -> EvalResult:
     """Convenience: load a mapping+itp from disk and evaluate it."""
     state = _repair.load_state(mapping_path, itp_path, atom_masses=atom_masses)
     return evaluate_state(
         state, aa_top=aa_top, aa_traj=aa_traj, work_root=work_root,
         molecule=molecule, frame_stride=frame_stride, make_plots=make_plots,
+        group_by=group_by,
     )
 
 
@@ -222,6 +230,7 @@ def _load_report(path: str | Path) -> ScoreReport:
         bond_terms=[TermStats(**t) for t in d["bond_terms"]],
         angle_terms=[TermStats(**t) for t in d["angle_terms"]],
         angle_coverage=[AngleCoverage(**c) for c in d.get("angle_coverage", [])],
+        group_by=d.get("group_by", "params"),
     )
 
 
@@ -340,7 +349,17 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--molecule", default=None)
     p.add_argument("--frame-stride", type=int, default=1)
     p.add_argument("--plots", action="store_true")
+    add_group_by_arg(p)
     return p.parse_args(argv)
+
+
+def add_group_by_arg(p) -> None:
+    """The shared ``--group-by`` option for every CLI that evaluates mappings."""
+    p.add_argument("--group-by", choices=["params", "role"], default="params",
+                   help="term grouping for the objective: params (default; bonds by (b0, kb), "
+                        "angles by bead-type pattern) or role (also split by each bead's position "
+                        "in its monomer and the monomer offset)")
+
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -351,6 +370,7 @@ def main(argv: list[str] | None = None) -> None:
     result = evaluate_state(
         state, aa_top=args.aa_top, aa_traj=args.aa_traj, work_root=work_root,
         molecule=mol, frame_stride=args.frame_stride, make_plots=args.plots,
+        group_by=args.group_by,
     )
     print(f"evaluated {mol}: {result.n_frames} frames, {result.n_beads} beads "
           f"(stride={args.frame_stride})")

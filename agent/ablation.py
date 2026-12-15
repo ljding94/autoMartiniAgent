@@ -249,6 +249,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--aa-traj", required=True, nargs="+")
     p.add_argument("--cg-struct", default=None)
     p.add_argument("--frame-stride", type=int, default=25)
+    from agent.evaluate import add_group_by_arg
+    add_group_by_arg(p)
     p.add_argument("--restarts", type=int, default=3)
     p.add_argument("--target", type=float, default=0.0375)
     p.add_argument("--work-root", default=None)
@@ -265,7 +267,8 @@ def main(argv: list[str] | None = None) -> None:
 
     def evaluate_fn(s):
         return evaluate_state(s, aa_top=args.aa_top, aa_traj=args.aa_traj,
-                              work_root=work_root, molecule=mol, frame_stride=args.frame_stride)
+                              work_root=work_root, molecule=mol, frame_stride=args.frame_stride,
+                              group_by=args.group_by)
 
     from agent import rules
 

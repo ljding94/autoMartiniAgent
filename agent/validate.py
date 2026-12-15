@@ -51,6 +51,37 @@ NAMED_PERTURBATIONS_PSBMA: dict[str, list[dict]] = {
 }
 
 
+# PMMA (2 beads: 1 VNL backbone C1,C2,C5 · 2 EST ester C3,O1,O2,C4) and PS (4 beads:
+# 1-3 ring pairs C3,C4 · C5,C6 · C7,C8, 4 backbone C1,C2). With 2-heavy-atom beads a
+# single move leaves a 1-atom bead, so the PS damages are two-atom swaps that keep
+# every bead at 2 but break which atoms belong together.
+NAMED_PERTURBATIONS_PMMA: dict[str, list[dict]] = {
+    "carbonyl_to_backbone": [{"op": "reassign", "atom_names": ["C3"], "from_role": 2, "to_role": 1}],
+    "ester_O_to_backbone":  [{"op": "reassign", "atom_names": ["O2"], "from_role": 2, "to_role": 1}],
+    "methyl_to_ester":      [{"op": "reassign", "atom_names": ["C5"], "from_role": 1, "to_role": 2}],
+}
+NAMED_PERTURBATIONS_PS: dict[str, list[dict]] = {
+    "swap_ipso_backbone":   [{"op": "reassign", "atom_names": ["C3"], "from_role": 1, "to_role": 4},
+                             {"op": "reassign", "atom_names": ["C2"], "from_role": 4, "to_role": 1}],
+    "swap_ortho_meta":      [{"op": "reassign", "atom_names": ["C4"], "from_role": 1, "to_role": 2},
+                             {"op": "reassign", "atom_names": ["C5"], "from_role": 2, "to_role": 1}],
+    "swap_para_ortho2":     [{"op": "reassign", "atom_names": ["C6"], "from_role": 2, "to_role": 3},
+                             {"op": "reassign", "atom_names": ["C8"], "from_role": 3, "to_role": 2}],
+}
+
+
+def named_perturbations_for(state: _repair.MappingState) -> dict[str, list[dict]] | None:
+    """The named damages for this mapping's molecule (by its ``molecule`` name), or
+    None (random scrambles only) for a molecule without a set."""
+    molecule = str(state.mapping.get("molecule", "")).upper()
+    for prefix, named in (("PSBMA", NAMED_PERTURBATIONS_PSBMA),
+                          ("PMMA", NAMED_PERTURBATIONS_PMMA),
+                          ("PS", NAMED_PERTURBATIONS_PS)):
+        if molecule.startswith(prefix):
+            return named
+    return None
+
+
 def _bonded_role_adjacency(state: _repair.MappingState, bpm: int) -> dict[int, set[int]]:
     adj: dict[int, set[int]] = {}
     for b in state.bonds:
@@ -287,6 +318,8 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--aa-traj", required=True, nargs="+")
     p.add_argument("--cg-struct", default=None, help="AA .gro for hydrogen auto-carry")
     p.add_argument("--frame-stride", type=int, default=25)
+    from agent.evaluate import add_group_by_arg
+    add_group_by_arg(p)
     p.add_argument("--work-root", default=None)
     p.add_argument("--out-dir", default=None)
 
@@ -298,7 +331,7 @@ def _evaluate_fn(args, state):
     def fn(s):
         return evaluate_state(s, aa_top=args.aa_top, aa_traj=args.aa_traj,
                               work_root=work_root, molecule=mol,
-                              frame_stride=args.frame_stride)
+                              frame_stride=args.frame_stride, group_by=args.group_by)
     return fn, mol
 
 
@@ -306,7 +339,7 @@ def _cmd_rank(args) -> None:
     state = _repair.load_state(args.mapping, args.itp)
     ref = _repair.load_ref_positions(args.cg_struct) if args.cg_struct else None
     evaluate_fn, mol = _evaluate_fn(args, state)
-    result = run_rank(state, evaluate_fn, ref_positions=ref)
+    result = run_rank(state, evaluate_fn, ref_positions=ref, named=named_perturbations_for(state))
 
     out_dir = Path(args.out_dir or f"derived/{mol}")
     print(f"rank validation for {mol}  (baseline objective = {result.baseline:.4f})\n")
@@ -353,7 +386,7 @@ def _cmd_recover(args) -> None:
     atom_bonds = (_loop.infer_atom_bonds(state, args.aa_top, args.aa_traj)
                   if args.show_atom_bonds else None)
     rows = run_recover(state, make_policy, evaluate_fn, ref_positions=ref,
-                       restarts=args.restarts, max_iters=args.max_iters,
+                       perturbations=named_perturbations_for(state), restarts=args.restarts, max_iters=args.max_iters,
                        plateau_k=args.plateau_k, on_step=on_step, atom_bonds=atom_bonds)
     good = rows[0].good if rows else float("nan")
     from dataclasses import asdict

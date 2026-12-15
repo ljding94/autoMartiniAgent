@@ -33,12 +33,13 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 |---|---|---|
 | #1 Stage | AA PEO-20 reference data (CHARMM36, TIP3P, **NAMD 200 ns @ 100 ps → 2000 frames**) | `reference/peo20_solu/namd/` |
 | #1 Stage | AA PSBMA-20mer reference data (**500 ns @ 20 ps → 25 001 frames**, zwitterionic methacrylate) | `reference/PSBMA_20mer/` |
-| #1 Stage | AA PP, PLA, PS, PVP, PMMA 20-mers (benchmark set from `docs/TEST_SET.md`; 200 ns, 2000 frames each; mappings not built yet) | `reference/{pp,pla,ps,pvp,pmma}/`, `reference/AA_REFERENCE_STRUCTURES.md` |
+| #1 Stage | AA PP, PLA, PS, PVP, PMMA 20-mers (benchmark set from `docs/TEST_SET.md`; 200 ns, 2000 frames each; mappings so far for PMMA and PS) | `reference/{pp,pla,ps,pvp,pmma}/`, `reference/AA_REFERENCE_STRUCTURES.md` |
 | #2 Process | Polyply CG topology for PEO-20 (20 × SN3r) + canonical AA→CG mapping | `reference/polyply_PEO20/` |
 | #2 Process | Auto-martiniM3 CG topology + AA→CG mapping tiled to PSBMA-20mer (120 beads: SC1 / TN5a / TP2a / Q1± / SC1 / Q1± per monomer + inter-monomer backbone bonds) | `reference/PSBMA_20mer/PSBMA20.itp`, `PSBMA20_mapping.json` |
+| #2 Process | PMMA-20 and PS-20 mappings + topologies from Polyply's Martini 3 library (bead-level models; atom-level assignment derived from the chemistry, see the script's docstring) | `scripts/build_library_polymer_mapping.py`, `reference/{pmma,ps}/` |
 | #2 Process | mapping + topology regenerators | `scripts/build_peo20_mapping.py`, `scripts/build_psbma20_mapping.py`, `scripts/build_psbma20_itp.py` |
 | **#3 Evaluation** | **AA→CG trajectory projector** (library API + CLI; accepts a list/glob of trajectory files) | `agent/project.py` |
-| **#3 Evaluation** | **CG mapping scorer** — bonds grouped by `(b0, kb)`, angles by `(θ0, kₐ)`, per-group Gaussian fit scored by **R²** (density-space, tracks visual/physical fit quality) + Δ vs target, multi-panel PDFs + JSON. Only **bonded** angles (vertex bonded to both arms) are scored; an always-on **angle-coverage audit** flags bonded angles the itp omits, and `--all-bonded-angles` measures every one of them | `agent/score.py` |
+| **#3 Evaluation** | **CG mapping scorer** — bonds grouped by `(b0, kb)`, angles by `(θ0, kₐ)`, per-group Gaussian fit scored by **R²** (density-space, tracks visual/physical fit quality) + Δ vs target, multi-panel PDFs + JSON. Only **bonded** angles (vertex bonded to both arms) are scored; an always-on **angle-coverage audit** flags bonded angles the itp omits, and `--all-bonded-angles` measures every one of them. `--group-by role` (on every CLI) also splits terms by each bead's position in its monomer, so distinct bonds or angles that share parameters or bead types are not pooled | `agent/score.py` |
 | **#4 Loop** | **Mapping-edit verbs** — `reassign_atoms` / `merge_beads` / `split_bead` on a `MappingState` (re-derive masses + heavy counts, maintain the bead-bond graph, emit a parameter-free `.itp`) | `agent/repair.py` |
 | **#4 Loop** | **Repair evaluator** — project → score → scalar **Gaussianity objective** `mean(1−R²)` over all bonds + all bonded angles (target-free); content-hash cached, `frame_stride` for fast interactive eval. Driver mode is **LLM-in-the-loop**: the agent reads the report, proposes an edit, re-evaluates | `agent/evaluate.py` |
 | **#3 Evaluation** | **Martini rule checker** — 2 to 4 heavy atoms per bead, charge only on Q-type beads, R/S/T size-class labels, bead-count plausibility, functional-group integrity (PSBMA sulfonate/ammonium); its error subset is the loop's hard constraint | `agent/rules.py` |
@@ -46,10 +47,10 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 | **#4 Loop** | **Validation** — `rank` (perturb a good mapping, check the objective degrades) and `recover` (damage it, let the loop climb back) | `agent/validate.py` |
 | **#4 Loop** | **Ablation** — greedy (objective-only vs. chemistry-constrained) vs. the LLM agent on the same action space | `agent/ablation.py` |
 | results | findings log for the paper (R1–R5) and its rendered notebook | `RESULTS.md`, `result_note.html` |
-| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation (86 tests) | `tests/` |
+| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping (101 tests) | `tests/` |
 
 What's **not** built yet: the molecule classifier and cold-start backend
-dispatcher (#2), mappings for the five new benchmark polymers, generic
+dispatcher (#2), mappings for PP, PLA and PVP (no library model; they need a cold start), generic
 functional-group detection (the FG rule names PSBMA's atoms; SMARTS/RDKit is a
 TODO), and the MCP + skill packaging (portability layer). See
 [`PROGRESS.md`](PROGRESS.md) for the plan and status log, and
@@ -322,6 +323,7 @@ autoMartiniAgent/
 │   ├── build_peo20_mapping.py  # build PEO20_mapping.json + PEO20.map
 │   ├── check_peo20_mapping.py  # single-frame mapping sanity check
 │   ├── build_psbma20_mapping.py, build_psbma20_itp.py  # PSBMA-20 mapping + topology
+│   ├── build_library_polymer_mapping.py               # PMMA-20 + PS-20 mapping + topology from Polyply's library
 │   └── build_result_note.py, build_progress_html.py    # render RESULTS.md / PROGRESS.md to HTML
 ├── examples/                   # scripted W2 repair + LLM endpoint config template
 ├── docs/TEST_SET.md            # 8-polymer benchmark spec

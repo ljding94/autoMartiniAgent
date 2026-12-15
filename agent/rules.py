@@ -20,8 +20,8 @@ Bead type → size class from the Martini 3 prefix: a leading ``T`` = Tiny (2 he
 T, so the prefix is unambiguous.
 
 Functional-group integrity is enforced from a per-molecule table of AA atom names
-(``FUNCTIONAL_GROUPS_PSBMA``; ``functional_groups_for`` picks it by the mapping's
-``molecule``). Molecules without a table get no functional-group check: generic
+(``FUNCTIONAL_GROUPS_PSBMA``, ``FUNCTIONAL_GROUPS_PMMA``; ``functional_groups_for``
+picks one by the mapping's ``molecule``). Molecules without a table get no functional-group check: generic
 detection (RDKit SMARTS on the AA structure) is still a TODO. The sizing, charge
 and count checks are structural and need only the mapping.
 """
@@ -45,6 +45,13 @@ MIN_HEAVY_PER_BEAD = 2   # Martini 3's smallest (tiny) bead maps 2 heavy atoms
 FUNCTIONAL_GROUPS_PSBMA: dict[str, set[str]] = {
     "sulfonate": {"S", "O3", "O4", "O5"},
     "ammonium": {"N", "C7", "C8"},
+}
+
+# PMMA (CHARMM-GUI names): the ester C(=O)O — carbonyl C3, carbonyl O1, ester O2 —
+# sits whole in Polyply's EST bead. PS has none: its ring is split into three
+# beads by design.
+FUNCTIONAL_GROUPS_PMMA: dict[str, set[str]] = {
+    "ester": {"C3", "O1", "O2"},
 }
 
 
@@ -72,12 +79,16 @@ class Violation:
 def functional_groups_for(state: _repair.MappingState) -> dict[str, set[str]] | None:
     """The must-not-split functional groups for this mapping's molecule, or None.
 
-    Picked by the mapping's ``molecule`` name. Only PSBMA has a curated table so far;
+    Picked by the mapping's ``molecule`` name: PSBMA and PMMA have curated tables;
     any other molecule gets None (no functional-group check) until generic SMARTS
     detection exists.
     """
     molecule = str(state.mapping.get("molecule", "")).upper()
-    return FUNCTIONAL_GROUPS_PSBMA if molecule.startswith("PSBMA") else None
+    if molecule.startswith("PSBMA"):
+        return FUNCTIONAL_GROUPS_PSBMA
+    if molecule.startswith("PMMA"):
+        return FUNCTIONAL_GROUPS_PMMA
+    return None
 
 
 def fg_violations(
