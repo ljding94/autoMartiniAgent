@@ -47,7 +47,7 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 | **#4 Loop** | **Validation** — `rank` (score every rule-valid mapping a few atom moves from a good one, and named damages, against it) and `recover` (damage it, let the loop climb back) | `agent/validate.py` |
 | **#4 Loop** | **Ablation** — greedy (objective-only vs. chemistry-constrained) vs. the LLM agent on the same action space | `agent/ablation.py` |
 | results | findings log for the paper (R1–R5) and its rendered notebook | `RESULTS.md`, `result_note.html` |
-| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping, connected beads, neighbour enumeration (113 tests) | `tests/` |
+| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping, connected beads, neighbour enumeration, the PEO mapping's bonds (114 tests) | `tests/` |
 
 What's **not** built yet: the molecule classifier and cold-start backend
 dispatcher (#2), mappings for PP, PLA and PVP (no library model; they need a cold start), generic

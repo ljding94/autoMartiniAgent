@@ -127,6 +127,9 @@ def write_json(beads):
         "aa_total_atoms": 142,
         "cg_topology": "reference/polyply_PEO20/PEO20.itp",
         "cg_bead_count": 20,
+        "n_monomers": 20,
+        "beads_per_monomer": 1,
+        "monomer_smiles": "CCO",
         "weighting": "mass",
         "rule": "one SN3r bead per ETHOX residue; bead i ← residue i (all heavy + bonded H)",
         "provenance": {
@@ -178,6 +181,12 @@ def main():
     beads = build_mapping(aa_atoms, cg_beads)
     write_json(beads)
     write_map(beads)
+    import sys
+    sys.path.insert(0, str(REPO))
+    from scripts.add_heavy_atom_bonds import add_bonds
+    n = add_bonds(OUT_JSON, REPO / "reference/gromacs/equil.gro",
+                  REPO / "reference/gromacs/step5_200_center.xtc")
+    print(f"stored {n} heavy-atom bonds")
     print(f"wrote {OUT_JSON.relative_to(REPO)}")
     print(f"wrote {OUT_MAP.relative_to(REPO)}")
     print()

@@ -28,8 +28,11 @@ def add_bonds(mapping_path: str | Path, aa_top: str | Path, aa_traj, *, n_frames
     pairs = infer_heavy_atom_bonds(aa_top, aa_traj, n_frames=n_frames)
     mapping[rules.HEAVY_BONDS_KEY] = [list(p) for p in pairs]
     traj = aa_traj if isinstance(aa_traj, (list, tuple)) else [aa_traj]
+    import MDAnalysis as mda
+    n_total = len(mda.Universe(str(aa_top), [str(t) for t in traj]).trajectory)
+    n_used = len(range(0, n_total, max(1, n_total // max(1, n_frames))))
     mapping.setdefault("provenance", {})["heavy_atom_bonds"] = (
-        f"median heavy-atom distance over ~{n_frames} frames of {', '.join(Path(t).name for t in traj)}; "
+        f"median heavy-atom distance over {n_used} frames of {', '.join(Path(t).name for t in traj)}; "
         "cutoff 0.17 nm (0.19 S/P/Cl, 0.21 Br); scripts/add_heavy_atom_bonds.py")
     mapping_path.write_text(json.dumps(mapping, indent=2) + "\n")
     return len(pairs)

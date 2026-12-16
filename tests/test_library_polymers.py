@@ -110,3 +110,12 @@ def test_role_grouping_changes_the_cache_key():
     a = evaluate._state_hash(state, 2, ["x.xtc"])
     assert a == evaluate._state_hash(state, 2, ["x.xtc"], "params")
     assert a != evaluate._state_hash(state, 2, ["x.xtc"], "role")
+
+
+def test_peo_mapping_stores_chain_bonds_and_passes_rules():
+    state = repair.load_state(REPO / "reference/polyply_PEO20/PEO20_mapping.json",
+                              REPO / "reference/polyply_PEO20/PEO20.itp")
+    assert loop._beads_per_monomer(state) == (20, 1)
+    bonds = state.mapping[rules.HEAVY_BONDS_KEY]
+    assert len(bonds) == 59                      # 60 heavy atoms in one unbranched chain
+    assert not rules.hard_violations(state)      # sizes, and every bead one connected O-C-C fragment
