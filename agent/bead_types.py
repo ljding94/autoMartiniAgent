@@ -203,51 +203,127 @@ def _fragment(mol, keep: set[int]):
     return frag
 
 
-def type_report(state: _repair.MappingState, top_k: int = 3) -> list[dict] | None:
-    """Per role of a mid-chain monomer: capped fragment SMILES, predicted ΔG_OW,
-    the current type's tabulated ΔG_OW, and the ``top_k`` closest candidate types."""
-    match = _monomer_match(state)
-    if match is None:
-        return None
+# Bead types of Polyply's Martini 3 polymer models (polyply/data/martini3/*.ff, v1.8),
+# written on each model's hydrogen-capped repeat unit: (SMILES, beads as atom-index
+# sets with their library type, {atom index: bonds to neighbouring monomers}). The
+# test set for the cap correction; a match is the same size, class and level
+# (C3, N4, P2, ...), labels ignored. PEO's SN3r and PVA's SP2r have no tabulated
+# value, so they count by level.
+POLYPLY_M3_LIBRARY: dict[str, tuple[str, list[tuple[set[int], str]], dict[int, int]]] = {
+    "PE": ("CCCC", [({0, 1, 2, 3}, "C1")], {0: 1, 3: 1}),
+    "PMA": ("CCC(=O)OC", [({0, 1}, "TC3"), ({2, 3, 4, 5}, "SN4a")], {0: 1, 1: 1}),
+    "PMMA": ("CC(C)C(=O)OC", [({0, 1, 2}, "SC3"), ({3, 4, 5, 6}, "SN4a")], {0: 1, 1: 1}),
+    "PS": ("CCc1ccccc1", [({0, 1}, "TC3"), ({2, 3}, "TC5"), ({4, 5}, "TC5"), ({6, 7}, "TC5")],
+           {0: 1, 1: 1}),
+    "PEO": ("OCC", [({0, 1, 2}, "SN3r")], {0: 1, 2: 1}),
+    "PVA": ("CCO", [({0, 1, 2}, "SP2r")], {0: 1, 1: 1}),
+}
+
+# kJ/mol per hydrogen cap: a cap on carbon adds apolar surface the chain does not
+# have (subtract), a cap on N/O makes an O-H or N-H the chain does not have (add
+# back). Fitted against POLYPLY_M3_LIBRARY (see ``calibrate``): the mean |error|
+# between hint and library type value falls from 2.0 kJ/mol (no correction) to
+# 1.4 at 1.2 (1.0 without PE, whose C1 Martini 3 assigns by convention, -4.9).
+CAP_CORRECTION = 1.2
+
+
+def _level(t: str) -> str:
+    """'SN4a' → 'SN4': size, class and level, labels dropped."""
+    return re.sub(r"[adr]$", "", t)
+
+
+def _score_beads(mol, keeps, links, charges, cap_correction, top_k):
     from rdkit import Chem
     from rdkit.Chem import Crippen, Lipinski
-    mol, amap, beads, links = match
-    # a donor needs a real H: not one that only caps the bond to the next monomer
     donors = {t[0] for t in mol.GetSubstructMatches(Lipinski.HDonorSmarts)
               if mol.GetAtomWithIdx(t[0]).GetTotalNumHs() > links.get(t[0], 0)}
     acceptors = {t[0] for t in mol.GetSubstructMatches(Lipinski.HAcceptorSmarts)}
-    keeps = [{amap[i] for i in b["atom_indices"] if i in amap} for b in beads]
     rings = [set(r) for r in mol.GetRingInfo().AtomRings()
              if all(mol.GetAtomWithIdx(k).GetIsAromatic() for k in r)]
+
+    def caps(frag, atoms):
+        """(caps on C, caps on N/O): H the fragment has that the chain does not."""
+        c = x = 0
+        for fa, k in zip(frag.GetAtoms(), sorted(atoms)):
+            pa = mol.GetAtomWithIdx(k)
+            n = fa.GetTotalNumHs() - (pa.GetTotalNumHs() - links.get(k, 0))
+            if pa.GetSymbol() == "C":
+                c += n
+            elif pa.GetSymbol() in ("N", "O"):
+                x += n
+        return c, x
 
     def logp_of(atoms):
         frag = _fragment(mol, atoms)
         fsmi = Chem.MolToSmiles(frag)
         if fsmi in MEASURED_LOGP:
-            return fsmi, MEASURED_LOGP[fsmi][0], f"measured, {MEASURED_LOGP[fsmi][1]}"
-        return fsmi, Crippen.MolLogP(frag), "Crippen estimate"
+            lp, src = MEASURED_LOGP[fsmi][0], f"measured, {MEASURED_LOGP[fsmi][1]}"
+        else:
+            lp, src = Crippen.MolLogP(frag), "Crippen estimate"
+        return fsmi, RT_LN10 * lp, src, caps(frag, atoms)
 
     out = []
-    for r, (b, keep) in enumerate(zip(beads, keeps), start=1):
+    for keep, charge in zip(keeps, charges):
         ring = next((rg for rg in rings if keep <= rg), None)
         if ring is not None:
             # a slice of an aromatic ring is not a molecule of its own: give it its
             # share of the whole ring, as Martini 3 does (benzene = 3 × TC5)
             n_share = sum(1 for k in keeps if k and k <= ring)
-            rsmi, rlogp, rsrc = logp_of(ring)
-            fsmi, logp = Chem.MolToSmiles(_fragment(mol, keep)), rlogp / n_share
+            rsmi, rdg, rsrc, (cc, cx) = logp_of(ring)
+            fsmi = Chem.MolToSmiles(_fragment(mol, keep))
+            dg0 = rdg / n_share
+            corr = cap_correction * (cx - cc) / n_share
             source = f"1/{n_share} of ring {rsmi}, {rsrc}"
         else:
-            fsmi, logp, source = logp_of(keep)
-        dg = RT_LN10 * logp
-        charged = any(mol.GetAtomWithIdx(k).GetFormalCharge() for k in keep) or bool(b.get("charge"))
+            fsmi, dg0, source, (cc, cx) = logp_of(keep)
+            corr = cap_correction * (cx - cc)
+        dg = dg0 + corr
+        if cap_correction and (cc or cx):
+            source += f"; caps C{cc} N/O{cx} {corr:+.1f}"
+        charged = any(mol.GetAtomWithIdx(k).GetFormalCharge() for k in keep) or bool(charge)
         halogen = any(mol.GetAtomWithIdx(k).GetSymbol() in ("F", "Cl", "Br", "I") for k in keep)
         cands = candidate_types(len(keep), charged=charged, donor=bool(keep & donors),
                                 acceptor=bool(keep & acceptors), halogen=halogen)
         cands.sort(key=lambda t: abs(DG_OW[t] - dg))
-        out.append({
-            "role": r, "fragment": fsmi, "dg_pred": dg, "source": source,
-            "current": b["bead_type"], "dg_current": DG_OW.get(b["bead_type"]),
-            "candidates": [(t, DG_OW[t]) for t in cands[:top_k]],
-        })
+        out.append({"fragment": fsmi, "dg_pred": dg, "source": source,
+                    "candidates": [(t, DG_OW[t]) for t in cands[:top_k]]})
     return out
+
+
+def calibrate(corrections, library=None):
+    """For each cap correction: (top-1 matches, top-2 matches, total, mean |error| in
+    kJ/mol between the hint and the library type's value) over the library beads, a
+    match being the same size, class and level as Polyply's type."""
+    from rdkit import Chem
+    library = library or POLYPLY_M3_LIBRARY
+    rows = []
+    for corr in corrections:
+        hit1 = hit2 = n = 0
+        err = 0.0
+        for smi, beads, links in library.values():
+            mol = Chem.MolFromSmiles(smi)
+            rep = _score_beads(mol, [b for b, _ in beads], links, [0] * len(beads), corr, 2)
+            for (_, lib), x in zip(beads, rep):
+                levels = [_level(t) for t, _ in x["candidates"]]
+                n += 1
+                hit1 += levels[:1] == [_level(lib)]
+                hit2 += _level(lib) in levels
+                err += abs(x["dg_pred"] - DG_OW.get(lib, DG_OW.get(lib[:-1], 0.0)))
+        rows.append((corr, hit1, hit2, n, err / n))
+    return rows
+
+
+def type_report(state: _repair.MappingState, top_k: int = 3,
+                cap_correction: float | None = None) -> list[dict] | None:
+    """Per role of a mid-chain monomer: capped fragment SMILES, predicted ΔG_OW
+    (with the cap correction), the current type's tabulated ΔG_OW, and the ``top_k``
+    closest candidate types."""
+    match = _monomer_match(state)
+    if match is None:
+        return None
+    mol, amap, beads, links = match
+    keeps = [{amap[i] for i in b["atom_indices"] if i in amap} for b in beads]
+    corr = CAP_CORRECTION if cap_correction is None else cap_correction
+    rep = _score_beads(mol, keeps, links, [b.get("charge") for b in beads], corr, top_k)
+    return [{"role": r, **x, "current": b["bead_type"], "dg_current": DG_OW.get(b["bead_type"])}
+            for r, (b, x) in enumerate(zip(beads, rep), start=1)]

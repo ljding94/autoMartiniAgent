@@ -47,7 +47,7 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 | **#4 Loop** | **Validation** — `rank` (score every rule-valid mapping a few atom moves from a good one, and named damages, against it) and `recover` (damage it, let the loop climb back) | `agent/validate.py` |
 | **#4 Loop** | **Ablation** — greedy (objective-only vs. chemistry-constrained) vs. the LLM agent on the same action space | `agent/ablation.py` |
 | results | findings log for the paper (R1–R5) and its rendered notebook | `RESULTS.md`, `result_note.html` |
-| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping, connected beads, neighbour enumeration, the PEO mapping's bonds, cross-monomer moves, the PVP cold start, monomer SMILES, bead-type hints and retype (135 tests) | `tests/` |
+| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping, connected beads, neighbour enumeration, the PEO mapping's bonds, cross-monomer moves, the PVP cold start, monomer SMILES, bead-type hints and retype (136 tests) | `tests/` |
 
 What's **not** built yet: the molecule classifier and cold-start backend
 dispatcher (#2), mappings for PP and PLA (no library model; they need a cold start, as PVP got), generic
@@ -157,9 +157,9 @@ With RDKit installed it also shows bead-type hints (`agent/bead_types.py`): each
 fragment, its water→octanol transfer free energy (measured log P for 28 common fragments,
 Hansch/Leo via PubChem, else a Crippen estimate; aromatic ring beads get their share of the
 ring) and the closest Martini 3 types (Souza et al. 2021 SI values); a `retype` op sets a
-role's type in every monomer without changing the objective. Capping fragments with H makes
-alkyl beads read too apolar (PVP's CH2-CH backbone reads TC1; Polyply's M3 vinyl backbones
-are TC3), so treat the apolar hints with care.
+role's type in every monomer without changing the objective. A per-cap correction (1.2 kJ/mol
+per H added at a cut, fitted against Polyply's Martini 3 library types) removes most of the
+bias from capping: mean error vs the library 2.0 → 1.4 kJ/mol, vinyl backbones TC3/SC3.
 Worked example on **PSBMA-20** (full 25 001 frames): shifting each sidechain's bead
 windows one carbon — ester → `-O-CH₂-CH₂-`, ammonium → `N⁺(CH₃)₂-CH₂`, propyl → `CC`
 — re-centers the Q1 charge on N⁺ and drops the error **0.0400 → 0.0352 (−12 %)**

@@ -34,9 +34,12 @@ def test_table_twins_and_sizes():
 def test_report_follows_the_library_where_it_exists():
     pytest.importorskip("rdkit")
     ps = ty.type_report(_state("ps"))
-    assert [x["candidates"][0][0] for x in ps[:3]] == ["TC5"] * 3       # Polyply's ring beads
+    assert all("TC5" in [t for t, _ in x["candidates"][:2]] for x in ps[:3])   # Polyply's rings
     assert ps[0]["source"].startswith("1/3 of ring c1ccccc1, measured")  # share of benzene
-    assert ps[3]["fragment"] == "CC" and ps[3]["source"] == "measured, ethane"
+    assert ps[3]["fragment"] == "CC" and ps[3]["source"].startswith("measured, ethane; caps C3")
+    assert ps[3]["candidates"][0][0] == "TC3"          # Polyply's backbone, once caps are corrected
+    raw = ty.type_report(_state("ps"), cap_correction=0.0)
+    assert raw[3]["candidates"][0][0] == "TC1" and raw[0]["candidates"][0][0] == "TC5"
     peo = ty.type_report(_state("peo"))
     assert all(t.endswith("a") for t, _ in peo[0]["candidates"])   # ether O: acceptor, not -OH donor
 
@@ -49,8 +52,9 @@ def test_report_labels_donors_from_the_parent_molecule():
     amide = ty.type_report(c4)[1]
     assert amide["fragment"] == "CC(N)=O"          # capped like acetamide ...
     assert all(t.endswith("a") for t, _ in amide["candidates"])   # ... but the lactam N has no H
-    assert amide["source"] == "measured, acetamide"
-    assert {t for t, _ in amide["candidates"][:2]} == {"P5a", "P6a"}   # Crippen alone gave P3a
+    assert amide["source"].startswith("measured, acetamide")
+    assert {t for t, _ in ty.type_report(c4, cap_correction=0.0)[1]["candidates"][:2]} == {"P5a", "P6a"}
+    assert amide["candidates"][0][0] == "P4a"          # Crippen alone gave P3a
     charged = ty.type_report(_state("psbma"))
     assert charged[3]["candidates"][0][0] == "Q1" and charged[5]["candidates"][0][0] == "Q1"
 
@@ -101,3 +105,10 @@ def test_measured_table_keys_are_canonical_and_cited():
     for smi, (logp, name, cid, source) in ty.MEASURED_LOGP.items():
         assert Chem.MolToSmiles(Chem.MolFromSmiles(smi)) == smi, smi
         assert -3 < logp < 4 and name and cid > 0 and source
+
+
+def test_cap_correction_lowers_the_error_against_the_polyply_library():
+    pytest.importorskip("rdkit")
+    rows = {c: err for c, _h1, _h2, _n, err in ty.calibrate([0.0, ty.CAP_CORRECTION, 2.5])}
+    assert rows[ty.CAP_CORRECTION] < rows[0.0] - 0.5      # 2.0 → 1.4 kJ/mol
+    assert rows[ty.CAP_CORRECTION] < rows[2.5]            # not a run-away
