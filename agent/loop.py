@@ -154,6 +154,9 @@ def apply_ops(
         whose neighbour does not exist (chain ends) are skipped.
       - ``{"op": "merge", "roles": [r, ...]}``
       - ``{"op": "split", "role": r, "group_a_atom_names": [...]}``
+      - ``{"op": "retype", "role": r, "bead_type": "P5a"}``: set the Martini 3 type of
+        that role in every monomer (a known type from ``agent.bead_types.DG_OW``; Q/D
+        types only on charged beads). Atoms do not move, so the objective is unchanged.
 
     Returns a new state (input untouched). Raises ``ValueError`` on any invalid op
     — the controller turns that into a rejected step + feedback. Merges/splits are
@@ -172,6 +175,9 @@ def apply_ops(
             _check_role(to, bpm)
             if off not in (-1, 0, 1):
                 raise ValueError(f"monomer_offset must be -1, 0 or +1 (got {off})")
+            if off == 0 and fr == to:
+                raise ValueError(f"reassign from role {fr} to the same role {to} changes nothing; "
+                                 "pick a different to_role, or monomer_offset ±1 to cross monomers")
             if off == 0:
                 for m in range(n_mon):
                     bead = cur.bead(m * bpm + fr)
@@ -207,8 +213,20 @@ def apply_ops(
                 bead = cur.bead(m * bpm + role)
                 ga = _atoms_for_names(cur, bead, names, ref_positions)
                 cur = _repair.split_bead(cur, m * bpm + role, ga, ref_positions=ref_positions)
+        elif kind == "retype":
+            from .bead_types import is_known_type
+            role, new = int(op["role"]), str(op["bead_type"])
+            _check_role(role, bpm)
+            if not is_known_type(new):
+                raise ValueError(f"unknown Martini 3 bead type {new!r}")
+            cur = _repair._clone(cur)
+            for m in range(n_mon):
+                bead = cur.bead(m * bpm + role)
+                if new.lstrip("ST")[:1] in ("Q", "D") and not bead.get("charge"):
+                    raise ValueError(f"{new} is a charged type but role {role} carries no charge")
+                bead["bead_type"] = new
         else:
-            raise ValueError(f"unknown op {kind!r} (expected reassign/merge/split)")
+            raise ValueError(f"unknown op {kind!r} (expected reassign/merge/split/retype)")
     return cur
 
 
@@ -413,6 +431,19 @@ def format_observation(
             heavy = [nm for i, nm in zip(b["atom_indices"], b["atom_names"])
                      if i in state.heavy_atoms]
             lines.append(f"    role {r}: {b['bead_type']:<5} heavy_atoms={heavy}")
+        try:
+            from .bead_types import type_report
+            report = type_report(state)
+        except Exception:
+            report = None
+        if report:
+            lines.append("  bead-type hints (ΔG water→octanol, kJ/mol, + = apolar; fragment "
+                         "logP via RDKit Crippen, which under-rates amide/ester polarity):")
+            for x in report:
+                cur = "?" if x["dg_current"] is None else f"{x['dg_current']:+.1f}"
+                near = ", ".join(f"{t} {v:+.1f}" for t, v in x["candidates"])
+                lines.append(f"    role {x['role']}: fragment {x['fragment']} predicted "
+                             f"{x['dg_pred']:+.1f}; current {x['current']} {cur}; closest {near}")
         intra = sorted({(min(bd.i, bd.j), max(bd.i, bd.j)) for bd in state.bonds
                         if bd.i <= bpm and bd.j <= bpm})
         if intra:
@@ -494,6 +525,8 @@ edit_mapping call; they apply atomically, so a two-move swap that keeps every be
 <= 4 heavy is allowed even if either move alone would break the rule — this is often \
 how to re-centre a charged bead (move one heavy atom in and another out together).
 
+Bead TYPES: a retype op sets one role's Martini 3 type in every monomer. Types do not change the objective (it measures geometry only) but decide how the CG model partitions between water and apolar surroundings. The observation lists, per role, the bead fragment's predicted water→octanol transfer free energy and the closest Martini 3 types; use them together with chemistry (the logP predictor under-rates the polarity of amides and esters). Keep the size prefix matched to the bead (2 heavy atoms T, 3 S, 4 regular) and a/d labels for H-bond acceptors/donors.
+
 You ALWAYS work from the best mapping found so far. An edit that lowers the \
 objective is kept; an edit that does NOT is automatically discarded (you still see \
 its score as feedback, then you are back at the best mapping). So never revert by \
@@ -507,8 +540,8 @@ justified edits."""
 
 _EDIT_TOOL = {
     "name": "edit_mapping",
-    "description": "Apply one or more atom-regrouping ops (tiled across all monomers), "
-                   "atomically; the mapping is then re-scored and returned to you.",
+    "description": "Apply one or more atom-regrouping or retype ops (tiled across all "
+                   "monomers), atomically; the mapping is then re-scored and returned to you.",
     "input_schema": {
         "type": "object",
         "properties": {
@@ -518,7 +551,7 @@ _EDIT_TOOL = {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "op": {"type": "string", "enum": ["reassign", "merge", "split"]},
+                        "op": {"type": "string", "enum": ["reassign", "merge", "split", "retype"]},
                         "atom_names": {"type": "array", "items": {"type": "string"}},
                         "from_role": {"type": "integer"},
                         "to_role": {"type": "integer"},
@@ -529,6 +562,8 @@ _EDIT_TOOL = {
                         "roles": {"type": "array", "items": {"type": "integer"}},
                         "role": {"type": "integer"},
                         "group_a_atom_names": {"type": "array", "items": {"type": "string"}},
+                        "bead_type": {"type": "string",
+                                      "description": "retype only: Martini 3 type, e.g. TC4, SP2a, P5a"},
                     },
                     "required": ["op"],
                 },
@@ -909,6 +944,17 @@ def run_loop(
             last_result = "REJECTED (Martini rule): " + "; ".join(violations[:3])
             traj.append(TrajectoryStep(it, action.thought, action.ops, False, False,
                                        None, best_obj, last_result))
+            continue
+
+        if all(op.get("op") == "retype" for op in action.ops):
+            # bead types do not enter the AA projection, so the objective is unchanged:
+            # keep the new types without re-scoring (and without counting a plateau step)
+            best_state = working = cand
+            last_result = (f"ACCEPTED (retype): types now "
+                           f"{[b['bead_type'] for b in cand.beads[:_beads_per_monomer(cand)[1]]]}; "
+                           f"objective unchanged at {best_obj:.4f}")
+            traj.append(TrajectoryStep(it, action.thought, action.ops, True, False,
+                                       best_obj, best_obj, last_result))
             continue
 
         cand_ev = evaluate_fn(cand)

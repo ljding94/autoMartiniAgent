@@ -1,6 +1,7 @@
 # Core dependencies for agent/ (projector, scorer, loop, validation) and tests/.
 # Tested 2026-12-14 with Python 3.12, MDAnalysis 2.11, NumPy 2.5, SciPy 1.18.
 # The cold-start backends (AutoMARTINI3, Polyply, RDKit) are separate; see README.
+# RDKit (optional) enables the bead-type hints in agent/bead_types.py.
 MDAnalysis
 mdtraj
 numpy

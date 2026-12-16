@@ -100,8 +100,8 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
     <p class="pitch">an automated, <strong>simulation-free</strong> agent that reads <em>existing</em> AA polymer trajectories and produces + repairs Martini 3 mappings, using AA-projected bonded-distribution <strong>Gaussianity</strong> (R²) as the objective and Martini rules as constraints.</p>
     <div class="meta">
       <span>Last update <b>2026-12-16</b></span>
-      <span><b>53</b> milestones logged</span>
-      <span><b>49</b> done</span>
+      <span><b>54</b> milestones logged</span>
+      <span><b>50</b> done</span>
       <span><b>10</b> items outstanding</span>
     </div>
   </header>
@@ -205,6 +205,14 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
           <div class="entry-body">
             <div class="entry-top"><span class="badge done">Done</span></div>
             <div class="entry-text"><strong>PVP bead-type test (CG, 100 ns, bonded terms unchanged).</strong> Same two mappings, only bead types changed; Rg / Ree vs AA, C4 mapping then C6 (agent) mapping: original (B TC3, AM P3a, AL TC3) −15 % / −29 % and −22 % / −44 %; amide P5 −9 % / −20 % and −14 % / −31 %; B, AL TC5 −25 % / −50 % and −28 % / −52 % (worse: P3a–TC5 ε 1.85 vs P3a–TC3 1.18 kJ/mol strengthens amide–apolar contacts within the chain); P5 + TC5 −11 % / −22 % and −22 % / −44 %; deliberately over-polar bracket (P6, TN3) +1 % / +1 % and −4 % / −10 %. Bonded JSD unchanged within ±0.03. So the PVP collapse is mostly bead types, not the mapping or the missing dihedrals, and C4 stays ahead of C6 under every type set. Rg alone cannot pick types (the over-polar set matches it): a retype verb needs a type signal such as fragment octanol/water partitioning. Runs and scripts in the scratchpad, not the repo.</div>
+          </div>
+        </li>
+
+        <li class="entry status-done" data-status="done">
+          <div class="entry-date">2026-12-16</div>
+          <div class="entry-body">
+            <div class="entry-top"><span class="badge done">Done</span></div>
+            <div class="entry-text"><strong>Bead-type hints + <code>retype</code> op (<code>agent/bead_types.py</code>).</strong> Per role of a mid-chain monomer: map atom names onto the stored SMILES (isomorphism over the heavy-atom bonds), cut the bead&#x27;s fragment and cap it with H, predict ΔG water→octanol = RT ln10 · Crippen logP (300 K), and list the closest Martini 3 types of the bead&#x27;s size (values from the Martini 3 SI, as in Auto-MartiniM3; H-bond labels from the parent molecule, ignoring H&#x27;s that only cap the link to the next monomer). Checks: PS rings TC5 (= Polyply), PEO SN3a (Polyply SN3r), PSBMA charged groups Q1. A <code>retype</code> op sets a role&#x27;s type in every monomer; the loop keeps it without re-scoring (types do not enter the projection). Optional RDKit dependency. Also: a reassign to the same role is now rejected (Ergo repeated one such no-op 8 times). PVP with all four models, bonds on, 2 restarts: Haiku 2/2, Opus 2/2, Sonnet 1/2 reach 0.1696, Ergo 0/2 (one reply hit the token limit, one repeated the no-op); only Opus retyped, and only to fix size prefixes (SP3a→P3a, SC3→TC3) — the hints&#x27; own pick, since Crippen puts the amide fragment at −3.7 kJ/mol (P3a). That is the type set the CG test showed collapses (Rg −22 %); P5 did better. So the machinery works but the signal is too weak for amides: next is a better logP source (measured values for common fragments, or ALOGPS as Auto-MartiniM3 uses). 134 tests.</div>
           </div>
         </li>
 
