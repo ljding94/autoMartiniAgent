@@ -437,12 +437,12 @@ def format_observation(
         except Exception:
             report = None
         if report:
-            lines.append("  bead-type hints (ΔG water→octanol, kJ/mol, + = apolar; fragment "
-                         "logP via RDKit Crippen, which under-rates amide/ester polarity):")
+            lines.append("  bead-type hints (ΔG water→octanol, kJ/mol, + = apolar; from the "
+                         "fragment's measured log P, else an RDKit Crippen estimate):")
             for x in report:
                 cur = "?" if x["dg_current"] is None else f"{x['dg_current']:+.1f}"
                 near = ", ".join(f"{t} {v:+.1f}" for t, v in x["candidates"])
-                lines.append(f"    role {x['role']}: fragment {x['fragment']} predicted "
+                lines.append(f"    role {x['role']}: fragment {x['fragment']} ({x['source']}) "
                              f"{x['dg_pred']:+.1f}; current {x['current']} {cur}; closest {near}")
         intra = sorted({(min(bd.i, bd.j), max(bd.i, bd.j)) for bd in state.bonds
                         if bd.i <= bpm and bd.j <= bpm})
@@ -525,7 +525,7 @@ edit_mapping call; they apply atomically, so a two-move swap that keeps every be
 <= 4 heavy is allowed even if either move alone would break the rule — this is often \
 how to re-centre a charged bead (move one heavy atom in and another out together).
 
-Bead TYPES: a retype op sets one role's Martini 3 type in every monomer. Types do not change the objective (it measures geometry only) but decide how the CG model partitions between water and apolar surroundings. The observation lists, per role, the bead fragment's predicted water→octanol transfer free energy and the closest Martini 3 types; use them together with chemistry (the logP predictor under-rates the polarity of amides and esters). Keep the size prefix matched to the bead (2 heavy atoms T, 3 S, 4 regular) and a/d labels for H-bond acceptors/donors.
+Bead TYPES: a retype op sets one role's Martini 3 type in every monomer. Types do not change the objective (it measures geometry only) but decide how the CG model partitions between water and apolar surroundings, so set them before you submit. The observation lists, per role, the bead fragment's water→octanol transfer free energy (from its measured log P where known, else an estimate that under-rates amide and ester polarity) and the closest Martini 3 types; use them together with chemistry. Keep the size prefix matched to the bead (2 heavy atoms T, 3 S, 4 regular) and a/d labels for H-bond acceptors/donors.
 
 You ALWAYS work from the best mapping found so far. An edit that lowers the \
 objective is kept; an edit that does NOT is automatically discarded (you still see \

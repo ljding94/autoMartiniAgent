@@ -9,9 +9,14 @@ a mid-chain monomer this module
      ``heavy_atom_bonds``, matching elements;
   2. cuts the bead's fragment out of that molecule and caps the broken bonds with
      hydrogens (as Auto-MartiniM3 does);
-  3. predicts its transfer free energy from the RDKit Wildman–Crippen logP,
-     ΔG = RT ln10 · logP at 300 K (kJ/mol; positive = prefers octanol = apolar);
+  3. takes the fragment's measured log P when ``MEASURED_LOGP`` has it, else the
+     RDKit Wildman–Crippen estimate, and converts it, ΔG = RT ln10 · logP at 300 K
+     (kJ/mol; positive = prefers octanol = apolar);
   4. ranks the Martini 3 types of the bead's size by distance to that value.
+
+A bead made only of aromatic ring atoms is not cut out on its own (a two-atom slice of
+benzene would read as ethylene): it gets the whole ring's log P divided by the number
+of beads sharing that ring, as Martini 3 types rings (benzene = 3 × TC5).
 
 Hydrogen-bond labels come from the *parent* molecule, not the capped fragment, so a
 cut inside the monomer does not invent a donor (PVP's tertiary amide N would otherwise
@@ -22,8 +27,8 @@ the ``a`` types, otherwise from the plain C/N/P types; charged beads from Q.
 
 Reference values: Souza et al., Nat. Methods 18, 382 (2021), SI
 (doi:10.1038/s41592-021-01098-3), as tabulated by Auto-MartiniM3. Crippen logP
-under-estimates amide polarity (acetamide −0.51 vs −1.26 measured), so treat the
-ranking as a hint for the agent, not a verdict. RDKit is optional: without it, or
+under-estimates amide polarity (acetamide −0.51 vs −1.26 measured), which is why
+measured values come first; treat the ranking as a hint for the agent, not a verdict. RDKit is optional: without it, or
 when the atom names cannot be matched to the SMILES, ``type_report`` returns None.
 """
 
@@ -62,6 +67,43 @@ DG_OW: dict[str, float] = {
 }
 for _k in [k for k in DG_OW if k.endswith("a")]:
     DG_OW[_k[:-1] + "d"] = DG_OW[_k]
+
+# Measured octanol/water log P for fragments our mappings produce (and common ones the
+# next polymers will), keyed by RDKit canonical SMILES of the H-capped fragment. Used
+# ahead of the Crippen estimate. Values as listed by PubChem (retrieved 2026-12-16)
+# from Hansch, Leo & Hoekman, "Exploring QSAR: Hydrophobic, Electronic, and Steric
+# Constants" (ACS, 1995) unless noted. (logP, name, PubChem CID, source)
+MEASURED_LOGP: dict[str, tuple[float, str, int, str]] = {
+    "CC": (+1.81, "ethane", 6324, "Hansch, Leo & Hoekman 1995"),
+    "CO": (-0.77, "methanol", 887, "Hansch, Leo & Hoekman 1995"),
+    "C=C": (+1.13, "ethylene", 6325, "Hansch, Leo & Hoekman 1995"),
+    "C=O": (+0.35, "formaldehyde", 712, "Hansch, Leo & Hoekman 1995"),
+    "CCC": (+2.36, "propane", 6334, "Hansch, Leo & Hoekman 1995"),
+    "CCO": (-0.31, "ethanol", 702, "Hansch, Leo & Hoekman 1995"),
+    "NC=O": (-1.51, "formamide", 713, "Hansch, Leo & Hoekman 1995"),
+    "O=CO": (-0.54, "formic acid", 284, "Hansch, Leo & Hoekman 1995"),
+    "CNC=O": (-0.97, "N-methylformamide", 31254, "Hansch, Leo & Hoekman 1995"),
+    "COC=O": (+0.03, "methyl formate", 7865, "Hansch, Leo & Hoekman 1995"),
+    "CC(N)=O": (-1.26, "acetamide", 178, "Hansch, Leo & Hoekman 1995"),
+    "CCCC": (+2.89, "butane", 7843, "Hansch, Leo & Hoekman 1995"),
+    "CC(C)C": (+2.76, "isobutane", 6360, "Hansch, Leo & Hoekman 1995"),
+    "CC=O": (-0.34, "acetaldehyde", 177, "EPA TSCATS"),
+    "CC(=O)O": (-0.17, "acetic acid", 176, "Hansch, Leo & Hoekman 1995"),
+    "COC(C)=O": (+0.18, "methyl acetate", 6584, "Hansch, Leo & Hoekman 1995"),
+    "CCOC=O": (+0.23, "ethyl formate", 8025, "Hansch & Leo, Log P Database"),
+    "COC": (+0.10, "dimethyl ether", 8254, "Hansch, Leo & Hoekman 1995"),
+    "CC(C)=O": (-0.24, "acetone", 180, "Hansch, Leo & Hoekman 1995"),
+    "CN(C)C=O": (-1.01, "N,N-dimethylformamide", 6228, "Hansch, Leo & Hoekman 1995"),
+    "CNC(C)=O": (-1.05, "N-methylacetamide", 6582, "Hansch, Leo & Hoekman 1995"),
+    "CC(=O)N(C)C": (-0.77, "N,N-dimethylacetamide", 31374, "Hansch, Leo & Hoekman 1995"),
+    "c1ccccc1": (+2.13, "benzene", 241, "Hansch, Leo & Hoekman 1995"),
+    "Cc1ccccc1": (+2.73, "toluene", 1140, "Hansch, Leo & Hoekman 1995"),
+    "CN": (-0.57, "methylamine", 6329, "Hansch, Leo & Hoekman 1995"),
+    "CNC": (-0.38, "dimethylamine", 674, "Hansch, Leo & Hoekman 1995"),
+    "CN(C)C": (+0.16, "trimethylamine", 1146, "Hansch, Leo & Hoekman 1995"),
+    "CC(C)O": (+0.05, "isopropanol", 3776, "Hansch, Leo & Hoekman 1995"),
+}
+
 
 
 def size_prefix(n_heavy: int) -> str:
@@ -174,18 +216,37 @@ def type_report(state: _repair.MappingState, top_k: int = 3) -> list[dict] | Non
     donors = {t[0] for t in mol.GetSubstructMatches(Lipinski.HDonorSmarts)
               if mol.GetAtomWithIdx(t[0]).GetTotalNumHs() > links.get(t[0], 0)}
     acceptors = {t[0] for t in mol.GetSubstructMatches(Lipinski.HAcceptorSmarts)}
+    keeps = [{amap[i] for i in b["atom_indices"] if i in amap} for b in beads]
+    rings = [set(r) for r in mol.GetRingInfo().AtomRings()
+             if all(mol.GetAtomWithIdx(k).GetIsAromatic() for k in r)]
+
+    def logp_of(atoms):
+        frag = _fragment(mol, atoms)
+        fsmi = Chem.MolToSmiles(frag)
+        if fsmi in MEASURED_LOGP:
+            return fsmi, MEASURED_LOGP[fsmi][0], f"measured, {MEASURED_LOGP[fsmi][1]}"
+        return fsmi, Crippen.MolLogP(frag), "Crippen estimate"
+
     out = []
-    for r, b in enumerate(beads, start=1):
-        keep = {amap[i] for i in b["atom_indices"] if i in amap}
-        frag = _fragment(mol, keep)
-        dg = RT_LN10 * Crippen.MolLogP(frag)
+    for r, (b, keep) in enumerate(zip(beads, keeps), start=1):
+        ring = next((rg for rg in rings if keep <= rg), None)
+        if ring is not None:
+            # a slice of an aromatic ring is not a molecule of its own: give it its
+            # share of the whole ring, as Martini 3 does (benzene = 3 × TC5)
+            n_share = sum(1 for k in keeps if k and k <= ring)
+            rsmi, rlogp, rsrc = logp_of(ring)
+            fsmi, logp = Chem.MolToSmiles(_fragment(mol, keep)), rlogp / n_share
+            source = f"1/{n_share} of ring {rsmi}, {rsrc}"
+        else:
+            fsmi, logp, source = logp_of(keep)
+        dg = RT_LN10 * logp
         charged = any(mol.GetAtomWithIdx(k).GetFormalCharge() for k in keep) or bool(b.get("charge"))
         halogen = any(mol.GetAtomWithIdx(k).GetSymbol() in ("F", "Cl", "Br", "I") for k in keep)
         cands = candidate_types(len(keep), charged=charged, donor=bool(keep & donors),
                                 acceptor=bool(keep & acceptors), halogen=halogen)
         cands.sort(key=lambda t: abs(DG_OW[t] - dg))
         out.append({
-            "role": r, "fragment": Chem.MolToSmiles(frag), "dg_pred": dg,
+            "role": r, "fragment": fsmi, "dg_pred": dg, "source": source,
             "current": b["bead_type"], "dg_current": DG_OW.get(b["bead_type"]),
             "candidates": [(t, DG_OW[t]) for t in cands[:top_k]],
         })

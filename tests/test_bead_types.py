@@ -35,9 +35,10 @@ def test_report_follows_the_library_where_it_exists():
     pytest.importorskip("rdkit")
     ps = ty.type_report(_state("ps"))
     assert [x["candidates"][0][0] for x in ps[:3]] == ["TC5"] * 3       # Polyply's ring beads
-    assert ps[3]["fragment"] == "CC"
+    assert ps[0]["source"].startswith("1/3 of ring c1ccccc1, measured")  # share of benzene
+    assert ps[3]["fragment"] == "CC" and ps[3]["source"] == "measured, ethane"
     peo = ty.type_report(_state("peo"))
-    assert peo[0]["candidates"][0][0] == "SN3a"     # ether O: an acceptor, not the cap's -OH
+    assert all(t.endswith("a") for t, _ in peo[0]["candidates"])   # ether O: acceptor, not -OH donor
 
 
 def test_report_labels_donors_from_the_parent_molecule():
@@ -48,6 +49,8 @@ def test_report_labels_donors_from_the_parent_molecule():
     amide = ty.type_report(c4)[1]
     assert amide["fragment"] == "CC(N)=O"          # capped like acetamide ...
     assert all(t.endswith("a") for t, _ in amide["candidates"])   # ... but the lactam N has no H
+    assert amide["source"] == "measured, acetamide"
+    assert {t for t, _ in amide["candidates"][:2]} == {"P5a", "P6a"}   # Crippen alone gave P3a
     charged = ty.type_report(_state("psbma"))
     assert charged[3]["candidates"][0][0] == "Q1" and charged[5]["candidates"][0][0] == "Q1"
 
@@ -90,3 +93,11 @@ def test_reassign_to_the_same_role_is_rejected():
     st = _state("pvp")
     with pytest.raises(ValueError, match="changes nothing"):
         loop.apply_ops(st, [{"op": "reassign", "atom_names": ["C2"], "from_role": 1, "to_role": 1}])
+
+
+def test_measured_table_keys_are_canonical_and_cited():
+    rdkit = pytest.importorskip("rdkit")
+    from rdkit import Chem
+    for smi, (logp, name, cid, source) in ty.MEASURED_LOGP.items():
+        assert Chem.MolToSmiles(Chem.MolFromSmiles(smi)) == smi, smi
+        assert -3 < logp < 4 and name and cid > 0 and source
