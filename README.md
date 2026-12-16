@@ -47,7 +47,7 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 | **#4 Loop** | **Validation** — `rank` (score every rule-valid mapping a few atom moves from a good one, and named damages, against it) and `recover` (damage it, let the loop climb back) | `agent/validate.py` |
 | **#4 Loop** | **Ablation** — greedy (objective-only vs. chemistry-constrained) vs. the LLM agent on the same action space | `agent/ablation.py` |
 | results | findings log for the paper (R1–R5) and its rendered notebook | `RESULTS.md`, `result_note.html` |
-| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping, connected beads, neighbour enumeration, the PEO mapping's bonds (114 tests) | `tests/` |
+| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping, connected beads, neighbour enumeration, the PEO mapping's bonds, cross-monomer moves (119 tests) | `tests/` |
 
 What's **not** built yet: the molecule classifier and cold-start backend
 dispatcher (#2), mappings for PP, PLA and PVP (no library model; they need a cold start), generic
@@ -147,6 +147,10 @@ python -m agent.evaluate \
 
 The agent then edits the mapping with the `agent.repair` verbs (`reassign_atoms`,
 `merge_beads`, `split_bead`) and re-evaluates, keeping edits that lower the error.
+Every edit is tiled across all monomers. A reassign can also send atoms to a bead of the
+next or previous monomer (`monomer_offset` ±1), which shifts bead boundaries along the
+backbone; for a one-bead-per-monomer mapping such as PEO that is the only possible move,
+so neighbour enumeration and the greedy baseline turn it on there by default.
 Worked example on **PSBMA-20** (full 25 001 frames): shifting each sidechain's bead
 windows one carbon — ester → `-O-CH₂-CH₂-`, ammonium → `N⁺(CH₃)₂-CH₂`, propyl → `CC`
 — re-centers the Q1 charge on N⁺ and drops the error **0.0400 → 0.0352 (−12 %)**

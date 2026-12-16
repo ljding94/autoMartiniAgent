@@ -119,3 +119,69 @@ def test_peo_mapping_stores_chain_bonds_and_passes_rules():
     bonds = state.mapping[rules.HEAVY_BONDS_KEY]
     assert len(bonds) == 59                      # 60 heavy atoms in one unbranched chain
     assert not rules.hard_violations(state)      # sizes, and every bead one connected O-C-C fragment
+
+
+# ---------- cross-monomer moves (PEO bead-boundary shifts) ----------
+
+PEO_MAP = REPO / "reference/polyply_PEO20/PEO20_mapping.json"
+PEO_ITP = REPO / "reference/polyply_PEO20/PEO20.itp"
+PEO_GRO = REPO / "reference/gromacs/equil.gro"
+
+
+@pytest.fixture(scope="module")
+def peo():
+    return repair.load_state(PEO_MAP, PEO_ITP), repair.load_ref_positions(PEO_GRO)
+
+
+def _register(label):
+    import json
+    import sys
+    sys.path.insert(0, str(REPO))
+    from scripts import peo_register_check as prc
+    base = json.loads(PEO_MAP.read_text())
+    return tuple(tuple(sorted(b["atom_indices"])) for b in prc.build(label, prc.REGISTERS[label], base)["beads"])
+
+
+def test_cross_monomer_reassign_builds_both_shifted_registers(peo):
+    st, ref = peo
+    for label, op in (("COC_shift1", validate.NAMED_PERTURBATIONS_PEO["shift_COC"]),
+                      ("CCO_shift2", validate.NAMED_PERTURBATIONS_PEO["shift_CCO"])):
+        shifted = loop.apply_ops(st, op, ref_positions=ref)
+        assert validate._partition(shifted) == _register(label)
+        assert not rules.hard_violations(shifted)
+
+
+def test_cross_monomer_reassign_inverse_restores_library(peo):
+    # the shifted end bead holds two atoms of the moved name; only the one bonded to
+    # the target bead goes back
+    st, ref = peo
+    for name, off in (("C2", 1), ("O1", -1)):
+        op = {"op": "reassign", "atom_names": [name], "from_role": 1, "to_role": 1}
+        there = loop.apply_ops(st, [{**op, "monomer_offset": off}], ref_positions=ref)
+        back = loop.apply_ops(there, [{**op, "monomer_offset": -off}], ref_positions=ref)
+        assert validate._partition(back) == validate._partition(st)
+
+
+def test_cross_monomer_offset_must_be_unit(peo):
+    st, ref = peo
+    with pytest.raises(ValueError):
+        loop.apply_ops(st, [{"op": "reassign", "atom_names": ["C2"], "from_role": 1, "to_role": 1,
+                             "monomer_offset": 2}], ref_positions=ref)
+
+
+def test_peo_neighbours_and_greedy_moves_cross_monomers(peo):
+    from agent import ablation
+    st, ref = peo
+    labels = [lab for lab, n, *_ in validate.valid_neighbours(st, 1, ref_positions=ref)]
+    assert labels == ["O1 1→1(-1)", "C2 1→1(+1)"]          # on by default: one bead per monomer
+    assert validate.valid_neighbours(st, 1, ref_positions=ref, cross_monomer=False) == []
+    coc = loop.apply_ops(st, validate.NAMED_PERTURBATIONS_PEO["shift_COC"], ref_positions=ref)
+    back = {"op": "reassign", "atom_names": ["C2"], "from_role": 1, "to_role": 1, "monomer_offset": -1}
+    assert back in ablation.candidate_moves(coc)            # names read from a mid-chain bead
+    assert validate.named_perturbations_for(st) is validate.NAMED_PERTURBATIONS_PEO
+
+
+def test_cross_monomer_moves_stay_off_for_multi_bead_monomers():
+    st = repair.load_state(*_paths("pmma")[:2])
+    assert not validate.use_cross_monomer(st, None)
+    assert validate.cross_monomer_links(st, 2) == [(1, 1, -1), (1, 1, 1)]

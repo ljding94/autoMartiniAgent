@@ -100,8 +100,8 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
     <p class="pitch">an automated, <strong>simulation-free</strong> agent that reads <em>existing</em> AA polymer trajectories and produces + repairs Martini 3 mappings, using AA-projected bonded-distribution <strong>Gaussianity</strong> (R²) as the objective and Martini rules as constraints.</p>
     <div class="meta">
       <span>Last update <b>2026-12-16</b></span>
-      <span><b>50</b> milestones logged</span>
-      <span><b>46</b> done</span>
+      <span><b>51</b> milestones logged</span>
+      <span><b>47</b> done</span>
       <span><b>10</b> items outstanding</span>
     </div>
   </header>
@@ -181,6 +181,14 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
           <div class="entry-body">
             <div class="entry-top"><span class="badge done">Done</span></div>
             <div class="entry-text"><strong>PEO-20 closed for mapping.</strong> The mapping JSON now carries <code>n_monomers</code>/<code>beads_per_monomer</code> and its 59 heavy-atom bonds (<code>scripts/build_peo20_mapping.py</code> stores them), so the connected-bead rule covers PEO; it passes every hard rule. With one SN3r bead per –O–CH₂–CH₂– repeat the only rule-valid alternatives shift the bead boundaries along the chain, which <code>valid_neighbours</code> cannot reach (its moves stay inside a monomer); <code>scripts/peo_register_check.py</code> builds all three registers. Library O–C–C scores best (0.152) ahead of C–O–C (0.208) and C–C–O (0.225), and the order holds on each 10-frame segment separately — but only 20 AA frames are local (the 2000-frame NAMD run is on T9), so the absolute values are noisy; rerun the script on the full trajectory to confirm. <strong>CG check</strong> (Martini 3 water, 200 ns each, one-shot Boltzmann-inversion bonds/angles, no dihedrals; scripts outside the repo): no collapse; every model, Polyply&#x27;s published one included, runs ~10 % larger than AA (Rg 1.03 vs 0.94 nm), so that offset is the force field, not the mapping. Library O–C–C reproduces AA best (Rg +9.5 %, Ree +12 %, bond/angle JSD 0.03/0.01); C–C–O next (+11 %, +15 %); C–O–C worst (+13 %, +19 %, bond JSD 0.05). Fits from the 20 local frames match the 2000-frame fit (Rg 1.027 vs 1.025), so the register comparison is not limited by the short reference. The library mapping is best by both the objective and CG; the two alternatives swap order. 114 tests.</div>
+          </div>
+        </li>
+
+        <li class="entry status-done" data-status="done">
+          <div class="entry-date">2026-12-16</div>
+          <div class="entry-body">
+            <div class="entry-top"><span class="badge done">Done</span></div>
+            <div class="entry-text"><strong>Cross-monomer reassign + PEO recover.</strong> A reassign op can carry <code>monomer_offset</code> ±1 to send atoms to a bead of the next/previous monomer (tiled; chain-end monomers without a neighbour are skipped; when a shifted end bead holds two atoms of the moved name, only the one bonded to the target bead moves, so the inverse move restores the original exactly). It is the only move a one-bead-per-monomer mapping has; <code>valid_neighbours</code> and the greedy baseline use it by default only there (PSBMA, PMMA, PS unchanged: turning it on would add backbone boundary shifts, PSBMA 3 → 7 neighbours within two moves, PMMA 0 → 2). The LLM sees it in the system prompt, the tool schema and, for one-bead monomers, a cross-monomer bonded-pair line and a mid-chain bead layout. <code>RecoverRow.exact</code> records whether the result equals the good mapping (role match cannot see boundary shifts). PEO recover from both shifted registers (C–O–C 0.2075, C–C–O 0.2255; 20 local AA frames, 2 restarts × 8 steps): greedy, Haiku 5.5 (19 calls), Sonnet 5.5 (12), Opus 4.8 (22, via <code>claude -p</code>) and Ergo all return to the library mapping exactly (0.1520, 100 %). PSBMA repair with Haiku 5.5 (same budget as R5, no bonds): W2 in 5/5 restarts (RESULTS R5). 119 tests.</div>
           </div>
         </li>
 

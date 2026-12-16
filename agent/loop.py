@@ -90,6 +90,12 @@ def _atoms_for_names(state, bead, names, ref_positions) -> list[int]:
     """
     idx_name = dict(zip(bead["atom_indices"], bead["atom_names"]))
     named = [i for i in bead["atom_indices"] if idx_name[i] in names]
+    return _carry_hydrogens(state, bead, named, ref_positions)
+
+
+def _carry_hydrogens(state, bead, named, ref_positions) -> list[int]:
+    """``named`` atoms of ``bead`` plus every hydrogen whose nearest in-bead heavy
+    atom (by the reference frame) is one of them."""
     result = set(named)
     heavy_named = [i for i in named if i in state.heavy_atoms]
     if ref_positions and heavy_named:
@@ -106,6 +112,32 @@ def _atoms_for_names(state, bead, names, ref_positions) -> list[int]:
     return sorted(result)
 
 
+def _boundary_atoms(state, bead, target, names, ref_positions) -> list[int]:
+    """Like ``_atoms_for_names``, for a move into a neighbouring monomer's bead. A
+    shifted mapping can hold two atoms of the same name in one bead (a chain-end bead
+    that absorbed its neighbour's atom); when a name matches more than one heavy atom,
+    only those bonded to ``target`` move (needs the mapping's stored heavy-atom bonds).
+    """
+    from agent.rules import HEAVY_BONDS_KEY
+    idx_name = dict(zip(bead["atom_indices"], bead["atom_names"]))
+    named = [i for i in bead["atom_indices"] if idx_name[i] in names]
+    pairs = state.mapping.get(HEAVY_BONDS_KEY)
+    heavy = [i for i in named if i in state.heavy_atoms]
+    if pairs and len({idx_name[i] for i in heavy}) < len(heavy):
+        tgt = {i for i in target["atom_indices"] if i in state.heavy_atoms}
+        nbr: dict[int, set[int]] = {}
+        for a, b in pairs:
+            nbr.setdefault(a, set()).add(b)
+            nbr.setdefault(b, set()).add(a)
+        keep = set()
+        for nm in {idx_name[i] for i in heavy}:
+            group = [i for i in heavy if idx_name[i] == nm]
+            touching = [i for i in group if nbr.get(i, set()) & tgt]
+            keep.update(touching if (len(group) > 1 and touching) else group)
+        named = [i for i in named if i not in state.heavy_atoms or i in keep]
+    return _carry_hydrogens(state, bead, named, ref_positions)
+
+
 def apply_ops(
     state: _repair.MappingState,
     ops: list[dict],
@@ -115,7 +147,11 @@ def apply_ops(
 
     Ops (roles are 1-based *within a monomer*; the same edit is applied to all
     ``n_monomers`` identical repeat units):
-      - ``{"op": "reassign", "atom_names": [...], "from_role": r, "to_role": r}``
+      - ``{"op": "reassign", "atom_names": [...], "from_role": r, "to_role": r}``,
+        optionally with ``"monomer_offset": ±1``: send the atoms to ``to_role`` of the
+        next (+1) or previous (-1) monomer instead, which shifts a bead boundary along
+        the chain (the only kind of move a one-bead-per-monomer mapping has). Monomers
+        whose neighbour does not exist (chain ends) are skipped.
       - ``{"op": "merge", "roles": [r, ...]}``
       - ``{"op": "split", "role": r, "group_a_atom_names": [...]}``
 
@@ -131,13 +167,30 @@ def apply_ops(
         if kind == "reassign":
             names = set(op["atom_names"])
             fr, to = int(op["from_role"]), int(op["to_role"])
+            off = int(op.get("monomer_offset") or 0)
             _check_role(fr, bpm)
             _check_role(to, bpm)
-            for m in range(n_mon):
-                bead = cur.bead(m * bpm + fr)
-                atoms = _atoms_for_names(cur, bead, names, ref_positions)
-                if atoms:
-                    cur = _repair.reassign_atoms(cur, atoms, m * bpm + to)
+            if off not in (-1, 0, 1):
+                raise ValueError(f"monomer_offset must be -1, 0 or +1 (got {off})")
+            if off == 0:
+                for m in range(n_mon):
+                    bead = cur.bead(m * bpm + fr)
+                    atoms = _atoms_for_names(cur, bead, names, ref_positions)
+                    if atoms:
+                        cur = _repair.reassign_atoms(cur, atoms, m * bpm + to)
+            else:
+                # Resolve every monomer's atoms on the unedited state first: applied one
+                # monomer at a time, an atom moved into the next monomer's bead would be
+                # picked up again there and carried all the way down the chain.
+                moves = []
+                for m in range(n_mon):
+                    if 0 <= m + off < n_mon:
+                        atoms = _boundary_atoms(cur, cur.bead(m * bpm + fr), cur.bead((m + off) * bpm + to),
+                                                names, ref_positions)
+                        if atoms:
+                            moves.append((atoms, (m + off) * bpm + to))
+                for atoms, target in moves:
+                    cur = _repair.reassign_atoms(cur, atoms, target)
         elif kind == "merge":
             roles = sorted(int(r) for r in op["roles"])
             if len(roles) < 2:
@@ -343,11 +396,16 @@ def format_observation(
         for t in terms[:8]:
             lines.append(f"    {t.kind:<5} {t.label:<18} R²={t.r2:.3f}  err={t.error:.3f}")
     try:
+        from agent.validate import cross_monomer_links, use_cross_monomer
         n_mon, bpm = _beads_per_monomer(state)
+        links = cross_monomer_links(state, bpm) if use_cross_monomer(state, None) else []
+        # with cross-monomer moves the first bead is a chain end once a boundary has
+        # shifted, so show a mid-chain monomer instead
+        first = (n_mon // 2) * bpm if links else 0
         lines.append(f"bead layout (one of {n_mon} identical monomers; roles 1..{bpm}; "
                      f"heavy atoms only — their H's move with them):")
         for r in range(1, bpm + 1):
-            b = state.bead(r)
+            b = state.bead(first + r)
             heavy = [nm for i, nm in zip(b["atom_indices"], b["atom_names"])
                      if i in state.heavy_atoms]
             lines.append(f"    role {r}: {b['bead_type']:<5} heavy_atoms={heavy}")
@@ -356,6 +414,9 @@ def format_observation(
         if intra:
             lines.append("  bonded role pairs (reassign/merge only work between bonded "
                          "roles): " + ", ".join(f"{i}-{j}" for i, j in intra))
+        if links:
+            lines.append("  bonded role pairs across monomers (reassign with monomer_offset): "
+                         + ", ".join(f"{fr}→{to} ({off:+d})" for fr, to, off in links))
     except ValueError:
         lines.append(f"(irregular monomer structure: {state.n_beads} beads)")
     if atom_bonds:
@@ -421,7 +482,10 @@ Name ONLY heavy atoms (C, N, O, S); each heavy atom's hydrogens move with it \
 automatically. The bead layout lists heavy atoms only.
 
 Every op is TILED automatically across all identical monomers: give roles within \
-ONE monomer (1-based) and heavy-atom names. You may pass several ops in one \
+ONE monomer (1-based) and heavy-atom names. A reassign may also set monomer_offset \
++1 or -1 to send the atoms to to_role of the NEXT or PREVIOUS monomer: this shifts \
+a bead boundary along the backbone, and is the only kind of move when each monomer \
+is a single bead (chain-end beads then absorb or give up the leftover atoms). You may pass several ops in one \
 edit_mapping call; they apply atomically, so a two-move swap that keeps every bead \
 <= 4 heavy is allowed even if either move alone would break the rule — this is often \
 how to re-centre a charged bead (move one heavy atom in and another out together).
@@ -454,6 +518,10 @@ _EDIT_TOOL = {
                         "atom_names": {"type": "array", "items": {"type": "string"}},
                         "from_role": {"type": "integer"},
                         "to_role": {"type": "integer"},
+                        "monomer_offset": {"type": "integer", "enum": [-1, 0, 1],
+                                           "description": "reassign only: 0 (default) = to_role in the "
+                                                          "same monomer; +1 / -1 = to_role of the next / "
+                                                          "previous monomer"},
                         "roles": {"type": "array", "items": {"type": "integer"}},
                         "role": {"type": "integer"},
                         "group_a_atom_names": {"type": "array", "items": {"type": "string"}},

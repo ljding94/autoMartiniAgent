@@ -46,19 +46,31 @@ from agent import validate as _validate
 # ---------- shared single-move action space ----------
 
 
-def candidate_moves(state: _repair.MappingState) -> list[dict]:
+def candidate_moves(state: _repair.MappingState, cross_monomer: bool | None = None) -> list[dict]:
     """Every single-role reassignment op: send a heavy atom (with its Hs) to a bonded
-    neighbour role. This is the local-search action space greedy/random draw from."""
-    _n, bpm = _loop._beads_per_monomer(state)
+    neighbour role. This is the local-search action space greedy/random draw from.
+    ``cross_monomer`` adds moves into the next/previous monomer's bead (default: only
+    for one-bead-per-monomer mappings, ``validate.use_cross_monomer``)."""
+    n_mon, bpm = _loop._beads_per_monomer(state)
     adj = _validate._bonded_role_adjacency(state, bpm)
+    links = (_validate.cross_monomer_links(state, bpm)
+             if _validate.use_cross_monomer(state, cross_monomer) else [])
+
+    def heavy_names(bead):
+        return [nm for i, nm in zip(bead["atom_indices"], bead["atom_names"]) if i in state.heavy_atoms]
+
     moves: list[dict] = []
     for fr in range(1, bpm + 1):
-        bead = state.bead(fr)
-        heavy = [nm for i, nm in zip(bead["atom_indices"], bead["atom_names"])
-                 if i in state.heavy_atoms]
-        for nm in heavy:
+        for nm in heavy_names(state.bead(fr)):
             for to in sorted(adj.get(fr, ())):
                 moves.append({"op": "reassign", "atom_names": [nm], "from_role": fr, "to_role": to})
+        # cross-monomer moves read names from a mid-chain monomer: after a boundary
+        # shift the first bead is a chain end and lacks the moved atom
+        for nm in heavy_names(state.bead((n_mon // 2) * bpm + fr)):
+            for r, to, off in links:
+                if r == fr:
+                    moves.append({"op": "reassign", "atom_names": [nm], "from_role": fr,
+                                  "to_role": to, "monomer_offset": off})
     return moves
 
 

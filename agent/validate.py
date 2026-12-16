@@ -69,6 +69,14 @@ NAMED_PERTURBATIONS_PS: dict[str, list[dict]] = {
                              {"op": "reassign", "atom_names": ["C8"], "from_role": 3, "to_role": 2}],
 }
 
+# PEO (1 SN3r bead per -O-CH2-CH2- repeat): the only rule-valid alternatives shift the
+# bead boundaries along the chain, so its damages are the two shifted registers
+# (scripts/peo_register_check.py), reached with cross-monomer moves.
+NAMED_PERTURBATIONS_PEO: dict[str, list[dict]] = {
+    "shift_COC": [{"op": "reassign", "atom_names": ["C2"], "from_role": 1, "to_role": 1, "monomer_offset": 1}],
+    "shift_CCO": [{"op": "reassign", "atom_names": ["O1"], "from_role": 1, "to_role": 1, "monomer_offset": -1}],
+}
+
 
 def named_perturbations_for(state: _repair.MappingState) -> dict[str, list[dict]] | None:
     """The named damages for this mapping's molecule (by its ``molecule`` name), or
@@ -76,6 +84,7 @@ def named_perturbations_for(state: _repair.MappingState) -> dict[str, list[dict]
     molecule = str(state.mapping.get("molecule", "")).upper()
     for prefix, named in (("PSBMA", NAMED_PERTURBATIONS_PSBMA),
                           ("PMMA", NAMED_PERTURBATIONS_PMMA),
+                          ("PEO", NAMED_PERTURBATIONS_PEO),
                           ("PS", NAMED_PERTURBATIONS_PS)):
         if molecule.startswith(prefix):
             return named
@@ -89,6 +98,32 @@ def _bonded_role_adjacency(state: _repair.MappingState, bpm: int) -> dict[int, s
             adj.setdefault(b.i, set()).add(b.j)
             adj.setdefault(b.j, set()).add(b.i)
     return adj
+
+
+def cross_monomer_links(state: _repair.MappingState, bpm: int) -> list[tuple[int, int, int]]:
+    """Bonded role pairs between consecutive monomers, as ``(from_role, to_role,
+    monomer_offset)`` in both directions (e.g. PEO's ``(1, 1, +1)`` and ``(1, 1, -1)``).
+    Read off the bonds between monomer 1 and monomer 2."""
+    out = set()
+    for b in state.bonds:
+        lo, hi = sorted((b.i, b.j))
+        if lo <= bpm < hi <= 2 * bpm:
+            out.add((lo, hi - bpm, 1))
+            out.add((hi - bpm, lo, -1))
+    return sorted(out)
+
+
+def use_cross_monomer(state: _repair.MappingState, cross_monomer: bool | None) -> bool:
+    """Default for the move enumerators: cross-monomer moves only when a monomer has
+    a single bead (otherwise there would be no moves at all). Pass True/False to force."""
+    if cross_monomer is not None:
+        return cross_monomer
+    return _loop._beads_per_monomer(state)[1] == 1
+
+
+def move_label(op: dict) -> str:
+    off = int(op.get("monomer_offset") or 0)
+    return f"{op['atom_names'][0]} {op['from_role']}→{op['to_role']}" + (f"({off:+d})" if off else "")
 
 
 def scramble(state: _repair.MappingState, n_moves: int, seed: int,
@@ -171,7 +206,8 @@ def swap_scramble(state: _repair.MappingState, n_swaps: int, seed: int,
 
 
 def valid_neighbours(state: _repair.MappingState, max_moves: int = 2, *,
-                     ref_positions=None, rule_check=None) -> list[tuple[str, int, list[dict], _repair.MappingState]]:
+                     ref_positions=None, rule_check=None,
+                     cross_monomer: bool | None = None) -> list[tuple[str, int, list[dict], _repair.MappingState]]:
     """Every distinct mapping reachable from ``state`` by 1..``max_moves`` tiled
     single-heavy-atom moves between bonded roles that passes ``rule_check`` (default:
     the loop's hard rules — size, charge, functional groups, connected beads).
@@ -181,10 +217,15 @@ def valid_neighbours(state: _repair.MappingState, max_moves: int = 2, *,
     with labels like ``"C6 4→3 + C9 5→4"``, in discovery order. This replaces random
     damage for rank: around a good mapping the valid, connected alternatives are few,
     and random swaps almost never produce one (RESULTS.md, R2 update).
+
+    ``cross_monomer`` adds moves into the next/previous monomer's bead (labels like
+    ``"C2 1→1(+1)"``); by default only for one-bead-per-monomer mappings
+    (``use_cross_monomer``).
     """
     check = rule_check or _loop.default_rule_check
     n_mon, bpm = _loop._beads_per_monomer(state)
     adj = _bonded_role_adjacency(state, bpm)
+    links = cross_monomer_links(state, bpm) if use_cross_monomer(state, cross_monomer) else []
     mid = (n_mon // 2) * bpm            # read atom names from a mid-chain monomer (no end caps)
 
     def moves(st):
@@ -195,6 +236,10 @@ def valid_neighbours(state: _repair.MappingState, max_moves: int = 2, *,
                     continue
                 for t in sorted(adj.get(r, ())):
                     yield {"op": "reassign", "atom_names": [nm], "from_role": r, "to_role": t}
+                for fr, t, off in links:
+                    if fr == r:
+                        yield {"op": "reassign", "atom_names": [nm], "from_role": r, "to_role": t,
+                               "monomer_offset": off}
 
     seen = {_partition(state)}
     frontier: list[tuple[_repair.MappingState, list[dict]]] = [(state, [])]
@@ -214,7 +259,7 @@ def valid_neighbours(state: _repair.MappingState, max_moves: int = 2, *,
                 ops = done_ops + [op]
                 nxt.append((cand, ops))
                 if not check(cand):
-                    label = " + ".join(f"{o['atom_names'][0]} {o['from_role']}→{o['to_role']}" for o in ops)
+                    label = " + ".join(move_label(o) for o in ops)
                     out.append((label, len(ops), ops, cand))
         frontier = nxt
     return out
@@ -370,6 +415,9 @@ class RecoverRow:
     recovered: float
     recovery_fraction: float   # (degraded - recovered) / (degraded - good); 1 = back to good
     grouping_match: float      # fraction of atoms back in their good-mapping role
+    exact: bool | None = None  # recovered partition identical to the good one (role match
+                               # is blind to boundary shifts: with one bead per monomer
+                               # every atom is always in role 1)
 
 
 def run_recover(
@@ -401,7 +449,8 @@ def run_recover(
         )
         rec = float(result.best_objective)
         frac = (deg - rec) / (deg - good) if deg > good else float("nan")
-        row = RecoverRow(name, good, deg, rec, frac, _grouping_match(good_roles, _atom_roles(best)))
+        row = RecoverRow(name, good, deg, rec, frac, _grouping_match(good_roles, _atom_roles(best)),
+                         _partition(best) == _partition(state))
         rows.append(row)
         if on_step:
             on_step(row)
@@ -515,7 +564,8 @@ def _cmd_recover(args) -> None:
 
     def on_step(r: RecoverRow) -> None:
         print(f"  {r.label:<20} degraded {r.degraded:.4f} -> recovered {r.recovered:.4f}  "
-              f"({100*r.recovery_fraction:.0f}% of the gap closed, grouping {100*r.grouping_match:.0f}%)")
+              f"({100*r.recovery_fraction:.0f}% of the gap closed, grouping {100*r.grouping_match:.0f}%, "
+              f"{'identical to' if r.exact else 'differs from'} the good mapping)")
 
     atom_bonds = (_loop.infer_atom_bonds(state, args.aa_top, args.aa_traj)
                   if args.show_atom_bonds else None)
