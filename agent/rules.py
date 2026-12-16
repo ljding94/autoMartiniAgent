@@ -61,6 +61,12 @@ FUNCTIONAL_GROUPS_PMMA: dict[str, set[str]] = {
     "ester": {"C3", "O1", "O2"},
 }
 
+# PVP (CHARMM-GUI names): the lactam amide N1-C3(=O1) stays in one bead; the ring
+# CH2s may go either way.
+FUNCTIONAL_GROUPS_PVP: dict[str, set[str]] = {
+    "amide": {"N1", "C3", "O1"},
+}
+
 
 def size_class(bead_type: str) -> str:
     """'T' (tiny), 'S' (small) or 'R' (regular) from the Martini bead-type prefix."""
@@ -86,7 +92,7 @@ class Violation:
 def functional_groups_for(state: _repair.MappingState) -> dict[str, set[str]] | None:
     """The must-not-split functional groups for this mapping's molecule, or None.
 
-    Picked by the mapping's ``molecule`` name: PSBMA and PMMA have curated tables;
+    Picked by the mapping's ``molecule`` name: PSBMA, PMMA and PVP have curated tables;
     any other molecule gets None (no functional-group check) until generic SMARTS
     detection exists.
     """
@@ -95,6 +101,8 @@ def functional_groups_for(state: _repair.MappingState) -> dict[str, set[str]] | 
         return FUNCTIONAL_GROUPS_PSBMA
     if molecule.startswith("PMMA"):
         return FUNCTIONAL_GROUPS_PMMA
+    if molecule.startswith("PVP"):
+        return FUNCTIONAL_GROUPS_PVP
     return None
 
 

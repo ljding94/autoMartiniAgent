@@ -1,5 +1,5 @@
 """Build AA→CG mappings + CG topologies for the Polyply Martini 3 library polymers
-in the benchmark set (PMMA-20, PS-20).
+in the benchmark set (PMMA-20, PS-20), plus a cold-start PVP-20.
 
 Polyply ships these models at bead level only (``polyply/data/martini3/
 {PMMA,PS}.martini3.ff``: bead names, types, bonds, angles) with no atom-level
@@ -16,6 +16,13 @@ PS (residues STYRR/STYRS)
     C1 backbone CH2 · C2 backbone CH · C3 ipso · C4/C8 ortho · C5/C7 meta ·
     C6 para; C2(i)–C1(i+1) joins monomers.
     R1 (TC5) = C3, C4   R2 (TC5) = C5, C6   R3 (TC5) = C7, C8   B (TC3) = C1, C2
+
+PVP (residues VIPS/VIPR) — cold start, no library model
+    C1 backbone CH2 · C2 backbone CH · N1 lactam N · C3 carbonyl C · O1 carbonyl O ·
+    C4/C5/C6 ring CH2. Ring N1-C3-C4-C5-C6-N1; C2(i)-C1(i+1) joins monomers.
+    B (TC3) = C1, C2   AM (SP3a) = N1, C3, O1   AL (SC3) = C4, C5, C6
+    Bead types by analogy (tertiary amide as a polar acceptor, ring CH2s as SC3);
+    bond b0/kb are scorer group tags. Angles are derived from the bonds.
 
 Link direction. Polyply's residue order need not match CHARMM-GUI's, so each
 polymer's inter-monomer terms run in the direction the AA trajectory supports.
@@ -54,13 +61,14 @@ REPO = Path(__file__).resolve().parents[1]
 N_MON = 20
 _MASS = {"C": 12.011, "H": 1.008, "O": 15.999, "N": 14.007, "S": 32.06}
 
+# smiles: the hydrogen-capped repeat unit, so its heavy atoms are exactly one monomer's
 # bead spec: (name, type, cg_mass, heavy atom names, comment)
 # bonds/angles: tuples of (bead name, monomer offset); offset counts in the link
 # direction ``step`` (+1 = next residue, -1 = previous residue in the AA file).
 POLYMERS = {
     "pmma": dict(
         name="PMMA20", resname="PMMA", step=+1,
-        smiles="CC(C)(C)C(=O)OC",
+        smiles="CC(C)C(=O)OC",
         source="polyply/data/martini3/PMMA.martini3.ff",
         beads=[("VNL", "SC3", 54.0, ["C1", "C2", "C5"], "vinyl backbone CH2-C(CH3)"),
                ("EST", "SN4a", 72.0, ["C3", "O1", "O2", "C4"], "methyl ester C(=O)OCH3")],
@@ -71,7 +79,7 @@ POLYMERS = {
     ),
     "ps": dict(
         name="PS20", resname="PS", step=-1,
-        smiles="CC(C)c1ccccc1",
+        smiles="CCc1ccccc1",
         source="polyply/data/martini3/PS.martini3.ff",
         beads=[("R1", "TC5", 45.0, ["C3", "C4"], "ring ipso + ortho"),
                ("R2", "TC5", 45.0, ["C5", "C6"], "ring meta + para"),
@@ -88,6 +96,21 @@ POLYMERS = {
                 (("B", 0), ("R1", 1), ("R3", 1), 1, 136, 100),
                 (("R1", 0), ("B", 0), ("R1", 1), 1, 120, 25),
                 (("B", 0), ("R1", 1), ("B", 1), 1, 52, 550)],
+    ),
+    # PVP has no Polyply library model: this is a cold start from chemistry, and
+    # the bond b0/kb below are group tags for the scorer, not fitted parameters.
+    # Lactam ring N1-C3(=O1)-C4-C5-C6-N1 on backbone C2; C1 is the backbone CH2.
+    "pvp": dict(
+        name="PVP20", resname="PVP", step=+1,
+        smiles="CCN1CCCC1=O",
+        source="cold start (no Polyply PVP model); bead types by analogy, see docstring",
+        beads=[("B", "TC3", 27.0, ["C1", "C2"], "vinyl backbone CH2-CH"),
+               ("AM", "SP3a", 42.0, ["N1", "C3", "O1"], "lactam amide N-C=O"),
+               ("AL", "SC3", 42.0, ["C4", "C5", "C6"], "ring CH2-CH2-CH2")],
+        bonds=[(("B", 0), ("AM", 0), 1, 0.300, 1),
+               (("AM", 0), ("AL", 0), 1, 0.250, 1),
+               (("B", 0), ("B", 1), 1, 0.260, 1)],
+        angles=[],
     ),
 }
 

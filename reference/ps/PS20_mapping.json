@@ -4,7 +4,7 @@
   "n_beads": 80,
   "n_monomers": 20,
   "beads_per_monomer": 4,
-  "monomer_smiles": "CC(C)c1ccccc1",
+  "monomer_smiles": "CCc1ccccc1",
   "provenance": {
     "aa_source": "reference/ps/ps_no_water.gro",
     "cg_template": "polyply/data/martini3/PS.martini3.ff",

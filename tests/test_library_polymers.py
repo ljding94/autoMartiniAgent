@@ -185,3 +185,56 @@ def test_cross_monomer_moves_stay_off_for_multi_bead_monomers():
     st = repair.load_state(*_paths("pmma")[:2])
     assert not validate.use_cross_monomer(st, None)
     assert validate.cross_monomer_links(st, 2) == [(1, 1, -1), (1, 1, 1)]
+
+
+@pytest.fixture(scope="module")
+def pvp():
+    d = REPO / "reference/pvp"
+    return (repair.load_state(d / "PVP20_mapping.json", d / "PVP20.itp"),
+            repair.load_ref_positions(d / "pvp_no_water.gro"))
+
+
+def test_pvp_cold_start_tiles_and_passes_rules(pvp):
+    st, _ = pvp
+    assert loop._beads_per_monomer(st) == (20, 3)
+    assert sorted(a for b in st.beads for a in b["atom_indices"]) == list(range(1, 343))
+    assert {b["bead_name"]: b["heavy_atom_count"] for b in st.beads} == {"B": 2, "AM": 3, "AL": 3}
+    assert st.mapping[rules.HEAVY_BONDS_KEY]
+    assert loop.default_rule_check(st) == []
+
+
+def test_pvp_amide_stays_whole_and_ring_carbons_can_join_it(pvp):
+    st, ref = pvp
+    assert rules.functional_groups_for(st) is rules.FUNCTIONAL_GROUPS_PVP
+    split = loop.apply_ops(st, [{"op": "reassign", "atom_names": ["N1"], "from_role": 2, "to_role": 1}],
+                           ref_positions=ref)
+    assert any("amide" in e for e in loop.default_rule_check(split))
+    # C6 (bonded to N1) and C4 (bonded to C3) are the only rule-valid moves, even within two
+    labels = sorted(lab for lab, *_ in validate.valid_neighbours(st, 2, ref_positions=ref))
+    assert labels == ["C4 3→2", "C6 3→2"]
+
+
+def test_observation_shows_the_monomer_smiles(pvp):
+    from types import SimpleNamespace
+    st, _ = pvp
+    ev = SimpleNamespace(objective=0.18, breakdown=SimpleNamespace(terms=[]))
+    obs = loop.format_observation(st, ev, best_obj=0.18, it=1, max_iters=8, last_result=None)
+    assert "SMILES): CCN1CCCC1=O" in obs
+    st.mapping.pop("monomer_smiles")
+    try:
+        assert "SMILES" not in loop.format_observation(st, ev, best_obj=0.18, it=1, max_iters=8,
+                                                       last_result=None)
+    finally:
+        st.mapping["monomer_smiles"] = "CCN1CCCC1=O"
+
+
+@pytest.mark.parametrize("path", sorted(REPO.glob("reference/*/*_mapping.json")))
+def test_monomer_smiles_has_one_monomers_heavy_atoms(path):
+    """The SMILES is the H-capped repeat unit: its heavy atoms match one monomer's beads."""
+    import json
+    import re
+    m = json.loads(path.read_text())
+    n_smiles = len(re.findall(r"Cl|Br|\[[^\]]+\]|[BCNOSPFI]|[cnosp]", m["monomer_smiles"]))
+    bpm = m["beads_per_monomer"]
+    mid = m["beads"][(m["n_monomers"] // 2) * bpm:(m["n_monomers"] // 2 + 1) * bpm]
+    assert n_smiles == sum(b["heavy_atom_count"] for b in mid)

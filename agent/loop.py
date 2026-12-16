@@ -382,8 +382,8 @@ def format_observation(
     atom_bonds: str | None = None,
 ) -> str:
     """Render the feedback the policy sees each step: objective, worst terms,
-    and one monomer's bead layout (roles + atom names) so it can pick an edit.
-    ``atom_bonds`` (from ``infer_atom_bonds``) is appended when given."""
+    the monomer SMILES when the mapping stores one, and one monomer's bead layout
+    (roles + atom names) so it can pick an edit. ``atom_bonds`` (from ``infer_atom_bonds``) is appended when given."""
     lines = [
         f"iteration {it}/{max_iters} | current objective {ev.objective:.4f} "
         f"(lower is better) | best so far {best_obj:.4f}"
@@ -402,6 +402,10 @@ def format_observation(
         # with cross-monomer moves the first bead is a chain end once a boundary has
         # shifted, so show a mid-chain monomer instead
         first = (n_mon // 2) * bpm if links else 0
+        smiles = state.mapping.get("monomer_smiles")
+        if smiles:
+            lines.append(f"monomer (capped repeat unit, SMILES): {smiles}  — the atom names below "
+                         "are the AA force field's, not in SMILES order")
         lines.append(f"bead layout (one of {n_mon} identical monomers; roles 1..{bpm}; "
                      f"heavy atoms only — their H's move with them):")
         for r in range(1, bpm + 1):

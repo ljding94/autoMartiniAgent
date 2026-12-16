@@ -100,8 +100,8 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
     <p class="pitch">an automated, <strong>simulation-free</strong> agent that reads <em>existing</em> AA polymer trajectories and produces + repairs Martini 3 mappings, using AA-projected bonded-distribution <strong>Gaussianity</strong> (R²) as the objective and Martini rules as constraints.</p>
     <div class="meta">
       <span>Last update <b>2026-12-16</b></span>
-      <span><b>51</b> milestones logged</span>
-      <span><b>47</b> done</span>
+      <span><b>52</b> milestones logged</span>
+      <span><b>48</b> done</span>
       <span><b>10</b> items outstanding</span>
     </div>
   </header>
@@ -189,6 +189,14 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
           <div class="entry-body">
             <div class="entry-top"><span class="badge done">Done</span></div>
             <div class="entry-text"><strong>Cross-monomer reassign + PEO recover.</strong> A reassign op can carry <code>monomer_offset</code> ±1 to send atoms to a bead of the next/previous monomer (tiled; chain-end monomers without a neighbour are skipped; when a shifted end bead holds two atoms of the moved name, only the one bonded to the target bead moves, so the inverse move restores the original exactly). It is the only move a one-bead-per-monomer mapping has; <code>valid_neighbours</code> and the greedy baseline use it by default only there (PSBMA, PMMA, PS unchanged: turning it on would add backbone boundary shifts, PSBMA 3 → 7 neighbours within two moves, PMMA 0 → 2). The LLM sees it in the system prompt, the tool schema and, for one-bead monomers, a cross-monomer bonded-pair line and a mid-chain bead layout. <code>RecoverRow.exact</code> records whether the result equals the good mapping (role match cannot see boundary shifts). PEO recover from both shifted registers (C–O–C 0.2075, C–C–O 0.2255; 20 local AA frames, 2 restarts × 8 steps): greedy, Haiku 5.5 (19 calls), Sonnet 5.5 (12), Opus 4.8 (22, via <code>claude -p</code>) and Ergo all return to the library mapping exactly (0.1520, 100 %). PSBMA repair with Haiku 5.5 (same budget as R5, no bonds): W2 in 5/5 restarts; Ergo rerun under the current rules: 3/5 without bonds, 2/5 with (was 1/5 · 3/5) (RESULTS R5). 119 tests.</div>
+          </div>
+        </li>
+
+        <li class="entry status-done" data-status="done">
+          <div class="entry-date">2026-12-16</div>
+          <div class="entry-body">
+            <div class="entry-top"><span class="badge done">Done</span></div>
+            <div class="entry-text"><strong>PVP-20 cold start, agent repair, CG check; SMILES in the observation.</strong> No Polyply PVP model, so the mapping is built from chemistry (<code>scripts/build_library_polymer_mapping.py pvp</code>): per monomer B TC3 (C1, C2), AM SP3a (lactam N1, C3, O1), AL SC3 (ring C4, C5, C6); bead types by analogy, bond b0/kb are scorer group tags; the amide is a must-not-split group (<code>FUNCTIONAL_GROUPS_PVP</code>). Objective 0.1816; the only rule-valid neighbours within two moves are C6 3→2 (0.1696, C6 is bonded to N1) and C4 3→2 (0.1716); greedy takes C6 and stops. Repair, 3 restarts each, restarts reaching 0.1696 — no bonds: Ergo 2/3, Haiku 5.5 0/3, Sonnet 5.5 0/3, Opus 5.5 0/3 (stop at C4, or, Opus, misread the monomer as PNIPAM and made no valid edit); with bonds: 3/3, 2/3, 3/3, 3/3. The atom names hide that C6, not C4, is next to N1. The observation now shows the monomer SMILES, stored as the hydrogen-capped repeat unit (PMMA, PS, PVP strings changed to match; a test checks each has one monomer&#x27;s heavy atoms); SMILES, no bonds: Ergo 1/3, Haiku 1/3, Sonnet 2/3, Opus 3/3. Earlier experiments ran without the SMILES line. CG check (Martini 3 W, one-shot BI, no dihedrals, 200 ns; AA Rg 0.96, Ree 2.32 nm): cold start Rg −24 %, Ree −49 %, JSD bonds/angles 0.163/0.194; agent C6 −22 %, −44 %, 0.186/0.223; C4 −15 %, −29 %, 0.091/0.129. All collapse (backbone angles too narrow and closed: B-B-B 141° AA vs 127–132° CG; bead types are guesses); with identical types, C4 beats the objective&#x27;s pick C6, as on PS. 127 tests.</div>
           </div>
         </li>
 

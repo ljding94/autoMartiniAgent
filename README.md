@@ -33,7 +33,7 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 |---|---|---|
 | #1 Stage | AA PEO-20 reference data (CHARMM36, TIP3P, **NAMD 200 ns @ 100 ps → 2000 frames**) | `reference/peo20_solu/namd/` |
 | #1 Stage | AA PSBMA-20mer reference data (**500 ns @ 20 ps → 25 001 frames**, zwitterionic methacrylate) | `reference/PSBMA_20mer/` |
-| #1 Stage | AA PP, PLA, PS, PVP, PMMA 20-mers (benchmark set from `docs/TEST_SET.md`; 200 ns, 2000 frames each; mappings so far for PMMA and PS) | `reference/{pp,pla,ps,pvp,pmma}/`, `reference/AA_REFERENCE_STRUCTURES.md` |
+| #1 Stage | AA PP, PLA, PS, PVP, PMMA 20-mers (benchmark set from `docs/TEST_SET.md`; 200 ns, 2000 frames each; mappings so far for PMMA, PS and a cold-start PVP) | `reference/{pp,pla,ps,pvp,pmma}/`, `reference/AA_REFERENCE_STRUCTURES.md` |
 | #2 Process | Polyply CG topology for PEO-20 (20 × SN3r) + canonical AA→CG mapping | `reference/polyply_PEO20/` |
 | #2 Process | Auto-martiniM3 CG topology + AA→CG mapping tiled to PSBMA-20mer (120 beads: SC1 / TN5a / TP2a / Q1± / SC1 / Q1± per monomer + inter-monomer backbone bonds) | `reference/PSBMA_20mer/PSBMA20.itp`, `PSBMA20_mapping.json` |
 | #2 Process | PMMA-20 and PS-20 mappings + topologies from Polyply's Martini 3 library (bead-level models; atom-level assignment derived from the chemistry, see the script's docstring) | `scripts/build_library_polymer_mapping.py`, `reference/{pmma,ps}/` |
@@ -47,10 +47,10 @@ See [`PROGRESS.md`](PROGRESS.md) for the full plan and status log.
 | **#4 Loop** | **Validation** — `rank` (score every rule-valid mapping a few atom moves from a good one, and named damages, against it) and `recover` (damage it, let the loop climb back) | `agent/validate.py` |
 | **#4 Loop** | **Ablation** — greedy (objective-only vs. chemistry-constrained) vs. the LLM agent on the same action space | `agent/ablation.py` |
 | results | findings log for the paper (R1–R5) and its rendered notebook | `RESULTS.md`, `result_note.html` |
-| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping, connected beads, neighbour enumeration, the PEO mapping's bonds, cross-monomer moves (119 tests) | `tests/` |
+| tests | projector, scorer, repair verbs, rules, loop, LLM policy and endpoint config, validation, ablation, the PMMA/PS mappings, per-role grouping, connected beads, neighbour enumeration, the PEO mapping's bonds, cross-monomer moves, the PVP cold start, monomer SMILES (127 tests) | `tests/` |
 
 What's **not** built yet: the molecule classifier and cold-start backend
-dispatcher (#2), mappings for PP, PLA and PVP (no library model; they need a cold start), generic
+dispatcher (#2), mappings for PP and PLA (no library model; they need a cold start, as PVP got), generic
 functional-group detection (the FG rule names PSBMA's atoms; SMARTS/RDKit is a
 TODO), and the MCP + skill packaging (portability layer). See
 [`PROGRESS.md`](PROGRESS.md) for the plan and status log, and
@@ -151,6 +151,8 @@ Every edit is tiled across all monomers. A reassign can also send atoms to a bea
 next or previous monomer (`monomer_offset` ±1), which shifts bead boundaries along the
 backbone; for a one-bead-per-monomer mapping such as PEO that is the only possible move,
 so neighbour enumeration and the greedy baseline turn it on there by default.
+The observation also shows the monomer's SMILES (the hydrogen-capped repeat unit stored in
+the mapping JSON), since the AA atom names alone do not say how a ring is connected.
 Worked example on **PSBMA-20** (full 25 001 frames): shifting each sidechain's bead
 windows one carbon — ester → `-O-CH₂-CH₂-`, ammonium → `N⁺(CH₃)₂-CH₂`, propyl → `CC`
 — re-centers the Q1 charge on N⁺ and drops the error **0.0400 → 0.0352 (−12 %)**
