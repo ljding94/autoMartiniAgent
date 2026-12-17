@@ -100,8 +100,8 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
     <p class="pitch">an automated, <strong>simulation-free</strong> agent that reads <em>existing</em> AA polymer trajectories and produces + repairs Martini 3 mappings, using AA-projected bonded-distribution <strong>Gaussianity</strong> (R²) as the objective and Martini rules as constraints.</p>
     <div class="meta">
       <span>Last update <b>2026-12-17</b></span>
-      <span><b>57</b> milestones logged</span>
-      <span><b>53</b> done</span>
+      <span><b>58</b> milestones logged</span>
+      <span><b>54</b> done</span>
       <span><b>10</b> items outstanding</span>
     </div>
   </header>
@@ -181,6 +181,14 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
           <div class="entry-body">
             <div class="entry-top"><span class="badge done">Done</span></div>
             <div class="entry-text"><strong>PVP collapse is not bonded either.</strong> Backbone (B beads) in AA projection vs CG, C4 mapping with corrected-hint types: angle 141° ± 19 vs 132° ± 13 (the term&#x27;s θ0 is 138°: other forces close it), trans dihedrals 0.20 vs 0.31, R(i,i+2) −2 %, R(i,i+4) −4 %, R(i,i+8) −13 %: locally right, folds back at longer range. AA dihedrals are skewed (peak +100°) by tacticity and slow sampling of one 20-mer, so the fitted dihedral was symmetrised (3 cosine terms, Boltzmann-inverted). CG 100 ns, Rg / Ree vs AA: baseline −15 % / −27 %; θ0 +9° (CG angle 136°) −13 % / −28 %; dihedral −16 % / −30 % (58 ns); both −14 % / −29 % (27 ns). The dihedral runs need restricted-bending angles (type 10) or they blow up at 2–4 ns, and still crash later (LINCS) at 20 fs. The dihedral matches the AA trans fraction (0.22) yet Rg does not move: the remaining collapse is long-range, so nonbonded balance or the AA reference (one chain, slow sampling), not bonded terms. No pipeline change.</div>
+          </div>
+        </li>
+
+        <li class="entry status-done" data-status="done">
+          <div class="entry-date">2026-12-17</div>
+          <div class="entry-body">
+            <div class="entry-top"><span class="badge done">Done</span></div>
+            <div class="entry-text"><strong>PVP polarity scan: no standard type set reaches the AA size.</strong> C4 mapping, from the corrected-hint types TC3/P4a/TC2 (Rg −15 %), CG 100 ns, Rg / Ree vs AA: TC4/P5a/TC3 −11 % / −23 %; TC5/P6a/TC4 −17 % / −33 %; TC6/P6a/TC5 −15 % / −29 %; TN1/P6a/TC6 −12 % / −24 %; amide only TC3/P6a/TC2 −11 % / −20 % (earlier hand-set P5/TC3 −9 % / −20 %). Not monotonic: in Martini 3 a more polar apolar bead also binds the amide harder (TC3–P6a 0.98 vs TC5–P6a 1.45 kJ/mol), and the amide binds itself almost as well as water (P6a self 4.48, with W 4.52), so polar amides stick to each other. Floor about −10 % in Rg; bonded fixes did not help either. What remains is the AA reference (one 20-mer, slow sampling) or Martini 3&#x27;s water balance for amides; no pipeline change.</div>
           </div>
         </li>
 
