@@ -99,9 +99,9 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
     <p class="goal">an agent-runnable workflow that takes AA simulation data + chemical structure (SMILES / mol / pdb) and produces a validated Martini 3 mapping — atom-index → bead, bead type, bead size — plus a score report and provenance log. The mapping is the deliverable. We do not run CG simulations. Validation is in-the-loop: project the AA trajectory through the proposed mapping and score bead-bead distance and angle distributions.</p>
     <p class="pitch">an automated, <strong>simulation-free</strong> agent that reads <em>existing</em> AA polymer trajectories and produces + repairs Martini 3 mappings, using AA-projected bonded-distribution <strong>Gaussianity</strong> (R²) as the objective and Martini rules as constraints.</p>
     <div class="meta">
-      <span>Last update <b>2026-12-16</b></span>
-      <span><b>56</b> milestones logged</span>
-      <span><b>52</b> done</span>
+      <span>Last update <b>2026-12-17</b></span>
+      <span><b>57</b> milestones logged</span>
+      <span><b>53</b> done</span>
       <span><b>10</b> items outstanding</span>
     </div>
   </header>
@@ -176,6 +176,14 @@ footer{margin-top:44px;color:var(--muted);font-size:12px;border-top:1px solid va
 <button data-filter="todo">Not started</button>
 <button data-filter="superseded">Superseded</button></div>
   <ul class="timeline">
+        <li class="entry status-done" data-status="done">
+          <div class="entry-date">2026-12-17</div>
+          <div class="entry-body">
+            <div class="entry-top"><span class="badge done">Done</span></div>
+            <div class="entry-text"><strong>PVP collapse is not bonded either.</strong> Backbone (B beads) in AA projection vs CG, C4 mapping with corrected-hint types: angle 141° ± 19 vs 132° ± 13 (the term&#x27;s θ0 is 138°: other forces close it), trans dihedrals 0.20 vs 0.31, R(i,i+2) −2 %, R(i,i+4) −4 %, R(i,i+8) −13 %: locally right, folds back at longer range. AA dihedrals are skewed (peak +100°) by tacticity and slow sampling of one 20-mer, so the fitted dihedral was symmetrised (3 cosine terms, Boltzmann-inverted). CG 100 ns, Rg / Ree vs AA: baseline −15 % / −27 %; θ0 +9° (CG angle 136°) −13 % / −28 %; dihedral −16 % / −30 % (58 ns); both −14 % / −29 % (27 ns). The dihedral runs need restricted-bending angles (type 10) or they blow up at 2–4 ns, and still crash later (LINCS) at 20 fs. The dihedral matches the AA trans fraction (0.22) yet Rg does not move: the remaining collapse is long-range, so nonbonded balance or the AA reference (one chain, slow sampling), not bonded terms. No pipeline change.</div>
+          </div>
+        </li>
+
         <li class="entry status-done" data-status="done">
           <div class="entry-date">2026-12-16</div>
           <div class="entry-body">
